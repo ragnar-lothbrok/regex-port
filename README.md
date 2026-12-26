@@ -88,7 +88,7 @@ The rules come from the [ECMAScript specification](https://tc39.es/ecma262/#sec-
 
 `npm test` runs patterns on Node, on `python3` and on the PCRE2 library, before and after conversion, and compares every match position and every group.
 
-- A corpus of 626 pattern and flag combinations in [test/corpus.ts](test/corpus.ts), each converted to the other two flavours and run on about 12 inputs.
+- A corpus of 633 pattern and flag combinations in [test/corpus.ts](test/corpus.ts), each converted to the other two flavours and run on about 12 inputs.
 - 3,000 random patterns per run from a fixed seed. `npm run fuzz -- 3000 7` runs 3,000 per flavour with another seed.
 - Character classes and case folding for every assigned code point.
 - Every example shown to a user is run to confirm that it does show a difference.

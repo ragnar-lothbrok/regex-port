@@ -22,6 +22,9 @@ const isHex = (s: string) => /^[0-9a-fA-F]+$/.test(s);
 const LETTERS: [number, number][] = [[0x41, 0x5a], [0x61, 0x7a]];
 const range = (lo: number, hi = lo): SetItem => ({ t: 'range', lo, hi });
 
+/** What PCRE2 takes for POSIX syntax: [:…:], [.….] or [=…=], seen from just after the bracket. */
+const POSIX_LIKE = /^([:.=])(?:\\[\]\\]|(?!\[\1|\\[\]\\])[^\]])*?\1\]/;
+
 class Parser {
   src: string;
   flavour: Flavour;
@@ -806,7 +809,7 @@ class Parser {
           this.pos += 2;
           return null;
         case 'R':
-          return one({ t: 'atomic', body: { t: 'alt', items: [seq([{ t: 'char', cp: 13, i: null }, { t: 'char', cp: 10, i: null }]), { t: 'set', neg: false, i: null, items: this.unit === 'byte' ? [range(10, 13)] : [range(10, 13), range(0x85), range(0x2028, 0x2029)] }] } });
+          return one({ t: 'atomic', body: { t: 'alt', items: [seq([{ t: 'char', cp: 13, i: null }, { t: 'char', cp: 10, i: null }]), { t: 'set', neg: false, i: null, stray: this.unit === 'byte', items: this.unit === 'byte' ? [range(10, 13)] : [range(10, 13), range(0x85), range(0x2028, 0x2029)] }] } });
         case 'N':
           if (this.peek(2) !== '{' || /^\{[\d ,]+\}/.test(this.src.slice(this.pos + 2))) return one({ t: 'dot', excl: 'lf' });
           break;
@@ -869,7 +872,7 @@ class Parser {
 
   charClass(start: number): Node {
     // PCRE2 reads [.x.] and [=x=] as POSIX syntax, and [:x:] is only allowed inside a class.
-    if (this.pcre && /^([:.=])[^\]\\]*\1\]/.test(this.src.slice(this.pos))) this.fail('POSIX syntax is only allowed inside a character class', start);
+    if (this.pcre && POSIX_LIKE.test(this.src.slice(this.pos))) this.fail('POSIX syntax is only allowed inside a character class', start);
     const neg = this.eat('^');
     const items: SetItem[] = [];
     let first = true;
@@ -885,6 +888,7 @@ class Parser {
       if (this.peek() === '[' && this.pcre) {
         const m = /^\[([:.=])(\^?)([a-zA-Z]*)\1\]/.exec(this.src.slice(this.pos));
         if (m) return this.posix(m, at);
+        if (POSIX_LIKE.test(this.src.slice(this.pos + 1))) this.fail('Unknown POSIX class name', at);
       }
       if (this.jsV && (this.peek() === '[' || this.at('--') || this.at('&&') || this.at('\\q'))) {
         this.cannot('set-operations', 'Nested classes and set operations from the v flag are not supported by this tool yet.', at);

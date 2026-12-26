@@ -235,7 +235,7 @@ const showBacktracking = async () => {
   else {
     const v = r.value;
     p.classList.add('warn');
-    p.append(v.growth === 'exponential' ? 'Warning: this pattern is likely to hang on some inputs. The work doubles with each extra character, for example on ' : 'Warning: this pattern may be slow on long inputs, for example ', el('code', { textContent: v.attack }), v.growth === 'exponential' ? '' : `. The work grows with roughly the ${v.degree === 2 ? 'square' : v.degree === 3 ? 'cube' : `power ${v.degree}`} of the length.`);
+    p.append(v.growth === 'exponential' ? 'Warning: this pattern is likely to hang on some inputs. The work grows exponentially with the length, for example on ' : 'Warning: this pattern may be slow on long inputs, for example ', el('code', { textContent: v.attack }), v.growth === 'exponential' ? '' : `. The work grows with roughly the ${v.degree === 2 ? 'square' : v.degree === 3 ? 'cube' : `power ${v.degree}`} of the length.`);
   }
 };
 

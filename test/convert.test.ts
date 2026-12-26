@@ -1,7 +1,7 @@
 /** Exact output for common cases. No other engine is needed to run these. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type Flavour, RegexSyntaxError, convert } from '../src/index.ts';
+import { type Flavour, NotSimulated, RegexSyntaxError, convert, parse, simulate } from '../src/index.ts';
 
 const table: [from: Flavour, pattern: string, flags: string, to: Flavour, code: string | null, ...codes: string[]][] = [
   ['python', 'cat$', '', 'js', '/cat(?=\\n?$)/u', 'dollar-newline'],
@@ -55,6 +55,15 @@ test('group numbers are mapped when helper groups are added', () => {
   const r = convert('(?>a+)(b)', { from: 'python', to: 'js', replacement: '[\\1]' });
   assert.deepEqual(r.groups, [0, 2]);
   assert.equal(r.replacement, '[$2]');
+});
+
+test('PCRE2 rejects a class that looks like POSIX syntax', () => {
+  for (const p of ['[.a.]', '[.\\S.]', '[.a\\].]', '[:a:]', '[=a=]', '[.[a.]', '[x[.\\S.]]', '[x[:\\S:]]']) assert.throws(() => convert(p, { from: 'pcre2', to: 'js' }), RegexSyntaxError, p);
+  for (const p of ['[.a]b.]', '[:a]:]', '[^.a.]', '[.a]']) assert.doesNotThrow(() => convert(p, { from: 'pcre2', to: 'js' }), p);
+});
+
+test('the simulator refuses patterns it does not understand', () => {
+  assert.throws(() => simulate(parse('\\((?R)?\\)', 'u', 'pcre2'), '(())'), NotSimulated);
 });
 
 test('a whole-pattern example is given for a difference', () => {

@@ -97,7 +97,10 @@ export const writeReplacement = (pieces: Piece[], target: Flavour, groups: numbe
     } else if (target === 'python' || (p.t === 'input' && target === 'js')) {
       const what = p.t === 'before' ? 'the text before the match' : p.t === 'after' ? 'the text after the match' : 'the whole input';
       note({ kind: 'cannot', code: 'replacement', message: `${flavourName(target)} replacement strings cannot insert ${what}. Pass a function instead of a string.` });
-    } else out += p.t === 'before' ? '$`' : p.t === 'after' ? "$'" : '$_';
+    } else {
+      if (target === 'pcre2') note({ kind: 'safe', code: 'needs-version', message: "$` and $' in a replacement string need PCRE2 10.45 or newer. Older versions report an error." });
+      out += p.t === 'before' ? '$`' : p.t === 'after' ? "$'" : '$_';
+    }
   }
   if (target === 'js') out = out.replace(/\$0([1-9])(?!\d)/g, '$$$1'); // $01 -> $1 where no digit follows
   return out;

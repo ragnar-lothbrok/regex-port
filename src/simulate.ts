@@ -12,6 +12,8 @@ export type Span = [number, number] | null;
 export type Match = Span[];
 
 export class StepLimit extends Error {}
+/** The pattern uses something the simulator does not know, such as recursion. */
+export class NotSimulated extends Error {}
 
 type Caps = readonly Span[];
 type K = (pos: number, caps: Caps) => Caps | null;
@@ -67,6 +69,7 @@ class Matcher {
       case 'dot':
         return n.excl === 'none' || (u !== 10 && (n.excl === 'lf' || (u !== 13 && u !== 0x2028 && u !== 0x2029)));
       case 'set': {
+        if (n.stray && u === 0x85) return true;
         const vs = n.i === null ? [u] : variants(u, n.i);
         const hit = (it: SetItem) => (it.t === 'range' || (this.js && it.t === 'prop') ? vs.some((v) => itemMatches(it, v)) : itemMatches(it, u));
         return n.items.some(hit) !== n.neg;
@@ -294,8 +297,9 @@ const utf8 = (cp: number): number[] => {
   return [0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)];
 };
 
-/** All matches of a parsed pattern. Throws StepLimit when the work gets too large. */
+/** All matches of a parsed pattern. Throws StepLimit when the work gets too large, or NotSimulated. */
 export const simulate = (parsed: Parsed, input: string, options: { limit?: number; firstOnly?: boolean } = {}): Match[] => {
+  if (parsed.notes.some((n) => n.kind === 'cannot')) throw new NotSimulated('The simulator does not support this pattern.');
   const m = new Matcher(parsed, input, options.limit ?? 200_000);
 
   m.index.push(input.length);

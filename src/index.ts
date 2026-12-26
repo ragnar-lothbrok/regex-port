@@ -2,12 +2,12 @@ import { type Example, type Flavour, type Note, type Parsed, RegexSyntaxError } 
 import { type Draft, flavourName, generate } from './generate.ts';
 import { parse } from './parse.ts';
 import { parseReplacement, writeReplacement } from './replacement.ts';
-import { type Match, StepLimit, simulate } from './simulate.ts';
+import { type Match, NotSimulated, StepLimit, simulate } from './simulate.ts';
 import { findWitness } from './witness.ts';
 
 export type { Example, Flavour, Match, Note, Parsed };
 export { FLAG_HELP, parse } from './parse.ts';
-export { RegexSyntaxError, StepLimit, flavourName, simulate };
+export { NotSimulated, RegexSyntaxError, StepLimit, flavourName, simulate };
 
 export type Options = {
   from: Flavour;

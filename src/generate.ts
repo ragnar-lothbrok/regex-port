@@ -83,7 +83,7 @@ class Generator {
     });
     if (cfg.target === 'js') this.usesMultiline = false;
     if (cfg.target === 'python' && !cfg.wide && some(parsed.node, (n) => (n.t === 'set' && n.items.some((x) => x.t === 'esc' && 'dw'.includes(x.k) && x.mode !== 'ascii')) || (n.t === 'wordb' && n.mode !== 'ascii'))) throw new WrongConfig();
-    if (cfg.target === 'js' && !cfg.wide && parsed.names.size === 0 && (this.dots.size || nullable(parsed.node))) throw new WrongConfig();
+    if (cfg.target === 'js' && !cfg.wide && (this.dots.size || nullable(parsed.node))) throw new WrongConfig();
   }
 
   get js() { return this.target === 'js'; }
@@ -692,14 +692,15 @@ class Generator {
 
   wholePattern(): void {
     const { parsed } = this;
+    const byR = parsed.unit === 'byte' && some(parsed.node, (n) => n.t === 'set' && n.stray === true) && !some(parsed.node, (n) => n.t === 'dot' || (n.t === 'set' && n.neg));
     if (parsed.unit !== 'codepoint' && !unitSafe(parsed.node, parsed.unit === 'byte'))
       this.note(
         'differs',
         'code-units',
         parsed.unit === 'utf16'
           ? `Without the u flag, JavaScript sees an emoji as two characters, so "." matches half of it. ${NAMES[this.target]} sees one. If you add u to the source pattern, both agree.`
-          : `Without UTF mode, PCRE2 works on bytes, so "." matches half of "é". ${NAMES[this.target]} sees whole characters. If you add u to the source pattern, both agree.`,
-        { pattern: '.', flags: '', input: parsed.unit === 'utf16' ? '😀' : 'é' },
+          : `Without UTF mode, PCRE2 works on bytes, so ${byR ? '\\R matches half of "Å"' : '"." matches half of "é"'}. ${NAMES[this.target]} sees whole characters. If you add u to the source pattern, both agree.`,
+        { pattern: byR ? '\\R' : '.', flags: '', input: parsed.unit === 'utf16' ? '😀' : byR ? 'Å' : 'é' },
       );
     if (this.crossJs && mayPreferEmpty(parsed.node))
       this.note('differs', 'empty-matches', `Only when you look for all matches: after an empty match, JavaScript moves on one character, while ${this.src === 'js' ? NAMES[this.target] : NAMES[this.src]} first tries for a longer match at the same place. The first match is not affected by this.`, { pattern: '|a', flags: this.src === 'pcre2' ? 'u' : '', input: 'a' });
@@ -724,6 +725,14 @@ const unitSafe = (root: Node, bytes: boolean): boolean => {
     // Empty matches are found between the halves of a character too.
     const items = root.t === 'seq' ? root.items : [root];
     if (items[0]?.t !== 'assert' || items[0].k !== 'bos') return false;
+  }
+  // \R matches the byte 0x85, which is also the second half of characters such as "Å".
+  // That is harmless only when \R always starts right after plain text.
+  if (some(root, (n) => n.t === 'set' && n.stray === true)) {
+    const first = (root.t === 'seq' ? root.items : [root]).find((n) => n.t !== 'assert' || n.k === 'bos');
+    const plain = (n?: Node): boolean => n?.t === 'char' || (n?.t === 'set' && !n.stray && !wide(n)) || (n?.t === 'quant' && n.min > 0 && plain(n.body));
+    const anchored = first?.t === 'assert' || plain(first);
+    if (!anchored || some(root, (n) => wide(n) || n.t === 'look')) return false;
   }
   if (!some(root, wide)) return true;
   if (some(root, (n) => n.t === 'look' || n.t === 'wordb' || n.t === 'atomic' || n.t === 'backref' || (n.t === 'quant' && n.kind !== 'greedy' && some(n, wide)))) return false;

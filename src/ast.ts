@@ -39,7 +39,8 @@ export type Node =
   | { t: 'empty' }
   | { t: 'never' }
   | { t: 'char'; cp: number; i: Fold | null }
-  | { t: 'set'; neg: boolean; items: SetItem[]; i: Fold | null }
+  /** `stray`: also matches a lone 0x85 byte, which \R does in PCRE2 without UTF mode. */
+  | { t: 'set'; neg: boolean; items: SetItem[]; i: Fold | null; stray?: boolean }
   | { t: 'dot'; excl: 'none' | 'lf' | 'js' }
   | { t: 'assert'; k: AssertKind }
   | { t: 'wordb'; neg: boolean; mode: EscMode }
