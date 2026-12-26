@@ -1,0 +1,76 @@
+/** Runs patterns on the real engines and returns matches in one common form. */
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import type { Flavour, Match } from '../src/index.ts';
+
+const script = fileURLToPath(new URL('./engines/engines.py', import.meta.url));
+const python = process.env.PYTHON ?? 'python3';
+
+export type Job = { flavour: Flavour; pattern: string; flags: string; input: string; replacement?: string; noAutoPossess?: boolean };
+export type Result = { matches?: Match[]; output?: string; error?: string };
+
+/** Code point offset to string index, keeping fractions for positions inside a character. */
+const toIndex = (input: string): ((cp: number) => number) => {
+  const at: number[] = [0];
+  for (const c of input) at.push(at[at.length - 1]! + c.length);
+  return (cp) => {
+    const lo = Math.floor(cp);
+    return lo === cp ? at[lo]! : at[lo]! + (cp - lo) * (at[lo + 1]! - at[lo]!);
+  };
+};
+
+export const round = (x: number): number => Math.round(x * 1000) / 1000;
+
+/**
+ * PCRE2's auto-possessify step is meant to be an invisible speed-up, but it
+ * changes results for \R and for some atomic groups (see the README). Source
+ * patterns that use those are run without it, which gives the documented result.
+ */
+export const needsPlainPcre = (flavour: Flavour, pattern: string): boolean => flavour === 'pcre2' && /\\[RNhv]|\(\?>|[+*?}]\+/i.test(pattern);
+
+const runJs = (j: Job): Result => {
+  try {
+    if (j.replacement !== undefined) {
+      const re = new RegExp(j.pattern, j.flags.replace(/g/, '') + 'g');
+      return { output: j.input.replace(re, j.replacement) };
+    }
+    const re = new RegExp(j.pattern, j.flags.replace(/[gd]/g, '') + 'gd');
+    const matches = [...j.input.matchAll(re)].map((m) => [...(m.indices as unknown as ([number, number] | undefined)[])].map((x) => x ?? null));
+    // V8 also reports empty matches between the two halves of a surrogate pair
+    // when the u flag is set. The ECMAScript spec steps over those positions.
+    const inside = (i: number) => /[\ud800-\udbff]/.test(j.input[i - 1] ?? '') && /[\udc00-\udfff]/.test(j.input[i] ?? '');
+    return { matches: re.unicode || re.unicodeSets ? matches.filter((m) => !(m[0]![0] === m[0]![1] && inside(m[0]![0]))) : matches };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+};
+
+export const run = (jobs: Job[]): Result[] => {
+  const out: Result[] = new Array(jobs.length);
+  const remote: { at: number; job: Job }[] = [];
+  jobs.forEach((job, at) => {
+    if (job.flavour === 'js') out[at] = runJs(job);
+    else remote.push({ at, job });
+  });
+  if (remote.length) {
+    const payload = JSON.stringify(remote.map(({ job: { flavour, ...rest } }) => ({ engine: flavour, ...rest })));
+    const r = spawnSync(python, [script], { input: payload, encoding: 'utf8', maxBuffer: 1 << 30 });
+    if (r.status !== 0) throw new Error(`engines.py failed: ${r.stderr}`);
+    (JSON.parse(r.stdout) as Result[]).forEach((res, i) => {
+      const { at, job } = remote[i]!;
+      if (res.matches) {
+        const at = toIndex(job.input);
+        const f = (cp: number) => round(at(cp));
+        res = { matches: res.matches.map((m) => m.map((s) => s && [f(s[0]), f(s[1])])) };
+      }
+      out[at] = res;
+    });
+  }
+  return out;
+};
+
+export const versions = (): Record<string, string> => ({
+  node: process.version,
+  nodeUnicode: process.versions.unicode!,
+  ...(JSON.parse(spawnSync(python, [script, '--version'], { encoding: 'utf8' }).stdout) as Record<string, string>),
+});

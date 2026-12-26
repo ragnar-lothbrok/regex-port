@@ -1,0 +1,308 @@
+/**
+ * A small backtracking matcher that follows the rules of each flavour. It is
+ * used to find an input that shows a difference, and to preview Python and
+ * PCRE2 matches in the browser. The tests compare it with the real engines.
+ */
+import { type Node, type Parsed, type SetItem } from './ast.ts';
+import { captures, len } from './analyse.ts';
+import { itemMatches, variants } from './charset.ts';
+
+export type Span = [number, number] | null;
+/** One match: the whole match first, then each group. Offsets are string indexes. */
+export type Match = Span[];
+
+export class StepLimit extends Error {}
+
+type Caps = readonly Span[];
+type K = (pos: number, caps: Caps) => Caps | null;
+
+const WORD_ASCII = (cp: number) => (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || cp === 95 || (cp >= 97 && cp <= 122);
+
+class Matcher {
+  parsed: Parsed;
+  text: number[] = [];
+  /** Position in `text` to string index. */
+  index: number[] = [];
+  steps = 0;
+  limit: number;
+  end = 0;
+  js: boolean;
+
+  constructor(parsed: Parsed, input: string, limit: number) {
+    this.parsed = parsed;
+    this.limit = limit;
+    this.js = parsed.flavour === 'js';
+    if (parsed.unit === 'utf16') {
+      for (let i = 0; i < input.length; i++) this.push(input.charCodeAt(i), i);
+    } else {
+      let i = 0;
+      for (const c of input) {
+        const cp = c.codePointAt(0)!;
+        if (parsed.unit === 'byte') {
+          const bytes = utf8(cp);
+          bytes.forEach((b, k) => this.push(b, i + (k * c.length) / bytes.length));
+        } else this.push(cp, i);
+        i += c.length;
+      }
+    }
+  }
+  push(v: number, i: number): void {
+    this.text.push(v);
+    this.index.push(i);
+  }
+
+  tick(): void { if (++this.steps > this.limit) throw new StepLimit(); }
+
+  units(cp: number): number[] {
+    if (this.parsed.unit === 'byte') return utf8(cp);
+    if (this.parsed.unit === 'utf16' && cp > 0xffff) return [0xd800 + ((cp - 0x10000) >> 10), 0xdc00 + ((cp - 0x10000) & 0x3ff)];
+    return [cp];
+  }
+
+  /** Does one text unit match this leaf? */
+  one(n: Node, u: number): boolean {
+    switch (n.t) {
+      case 'char':
+        return n.i === null ? u === n.cp : variants(n.cp, n.i).includes(u);
+      case 'dot':
+        return n.excl === 'none' || (u !== 10 && (n.excl === 'lf' || (u !== 13 && u !== 0x2028 && u !== 0x2029)));
+      case 'set': {
+        const vs = n.i === null ? [u] : variants(u, n.i);
+        const hit = (it: SetItem) => (it.t === 'range' || (this.js && it.t === 'prop') ? vs.some((v) => itemMatches(it, v)) : itemMatches(it, u));
+        return n.items.some(hit) !== n.neg;
+      }
+      default:
+        return false;
+    }
+  }
+
+  word(pos: number, mode: Extract<Node, { t: 'wordb' }>['mode']): boolean {
+    const u = this.text[pos];
+    return u !== undefined && (mode === 'ascii' ? WORD_ASCII(u) : itemMatches({ t: 'esc', k: 'w', mode, neg: false }, u));
+  }
+
+  m(n: Node, pos: number, caps: Caps, back: boolean, k: K): Caps | null {
+    this.tick();
+    const { text } = this;
+    switch (n.t) {
+      case 'empty':
+        return k(pos, caps);
+      case 'never':
+        return null;
+      case 'char': {
+        const us = this.units(n.cp);
+        if (us.length > 1) {
+          const at = back ? pos - us.length : pos;
+          if (at < 0 || us.some((u, i) => text[at + i] !== u)) return null;
+          return k(back ? at : pos + us.length, caps);
+        }
+      }
+      // falls through
+      case 'dot':
+      case 'set': {
+        const u = text[back ? pos - 1 : pos];
+        return u !== undefined && this.one(n, u) ? k(back ? pos - 1 : pos + 1, caps) : null;
+      }
+      case 'assert':
+        return this.assert(n.k, pos) ? k(pos, caps) : null;
+      case 'wordb':
+        return (this.word(pos - 1, n.mode) !== this.word(pos, n.mode)) !== n.neg ? k(pos, caps) : null;
+      case 'group':
+        return this.m(n.body, pos, caps, back, (p, c) => {
+          const next = c.slice();
+          next[n.n] = back ? [p, pos] : [pos, p];
+          return k(p, next);
+        });
+      case 'seq': {
+        const order = back ? [...n.items].reverse() : n.items;
+        const step = (i: number, p: number, c: Caps): Caps | null => (i === order.length ? k(p, c) : this.m(order[i]!, p, c, back, (q, d) => step(i + 1, q, d)));
+        return step(0, pos, caps);
+      }
+      case 'alt':
+        for (const a of n.items) {
+          const r = this.m(a, pos, caps, back, k);
+          if (r) return r;
+        }
+        return null;
+      case 'atomic': {
+        const hit = this.once(n.body, pos, caps, back);
+        return hit && k(hit.pos, hit.caps);
+      }
+      case 'look': {
+        const hit = n.ahead ? this.once(n.body, pos, caps, false) : this.behind(n.body, pos, caps);
+        if (n.neg) return hit ? null : k(pos, caps);
+        return hit && k(pos, hit.caps);
+      }
+      case 'backref': {
+        const g = caps[n.n];
+        if (!g) return this.js ? k(pos, caps) : null;
+        const size = g[1] - g[0];
+        const at = back ? pos - size : pos;
+        if (at < 0 || at + size > text.length) return null;
+        for (let i = 0; i < size; i++) {
+          const a = text[g[0] + i]!;
+          const b = text[at + i]!;
+          if (a !== b && !(n.i && variants(a, n.i).includes(b))) return null;
+        }
+        return k(back ? at : pos + size, caps);
+      }
+      case 'cond':
+        return this.m(caps[n.n] ? n.yes : n.no, pos, caps, back, k);
+      case 'quant':
+        return this.quant(n, pos, caps, back, k);
+    }
+  }
+
+  once(n: Node, pos: number, caps: Caps, back: boolean): { pos: number; caps: Caps } | null {
+    let end = pos;
+    const r = this.m(n, pos, caps, back, (p, c) => {
+      end = p;
+      return c;
+    });
+    return r && { pos: end, caps: r };
+  }
+
+  behind(n: Node, pos: number, caps: Caps): { pos: number; caps: Caps } | null {
+    if (this.js) return this.once(n, pos, caps, true);
+    const { min, max } = len(n);
+    for (let s = pos - min; s >= 0 && s >= pos - max; s--) {
+      const r = this.m(n, s, caps, false, (p, c) => (p === pos ? c : null));
+      if (r) return { pos, caps: r };
+    }
+    return null;
+  }
+
+  assert(k: Extract<Node, { t: 'assert' }>['k'], p: number): boolean {
+    const { text } = this;
+    const n = text.length;
+    const jsEnd = (u: number | undefined) => u === 10 || u === 13 || u === 0x2028 || u === 0x2029;
+    switch (k) {
+      case 'search': return true;
+      case 'bos': return p === 0;
+      case 'eos': return p === n;
+      case 'eosnl': return p === n || (p === n - 1 && text[p] === 10);
+      case 'bolLf': return p === 0 || text[p - 1] === 10;
+      case 'bolPcre': return p === 0 || (text[p - 1] === 10 && p < n);
+      case 'bolJs': return p === 0 || jsEnd(text[p - 1]);
+      case 'eolLf': return p === n || text[p] === 10;
+      case 'eolJs': return p === n || jsEnd(text[p]);
+    }
+  }
+
+  quant(n: Extract<Node, { t: 'quant' }>, pos: number, caps: Caps, back: boolean, k: K): Caps | null {
+    const { min, max, kind, body } = n;
+    if (kind === 'possessive') {
+      const hit = this.once({ ...n, kind: 'greedy' }, pos, caps, back);
+      return hit && k(hit.pos, hit.caps);
+    }
+    const step = back ? -1 : 1;
+    if ((body.t === 'char' && this.units(body.cp).length === 1) || body.t === 'dot' || body.t === 'set') {
+      const hit = (p: number) => {
+        this.tick();
+        const u = this.text[back ? p - 1 : p];
+        return u !== undefined && this.one(body, u);
+      };
+      let c = 0;
+      let p = pos;
+      const cap = kind === 'lazy' ? min : max;
+      while (c < cap && hit(p)) {
+        p += step;
+        c++;
+      }
+      if (c < min) return null;
+      if (kind === 'greedy') {
+        for (; c >= min; c--, p -= step) {
+          const r = k(p, caps);
+          if (r) return r;
+        }
+        return null;
+      }
+      for (;;) {
+        const r = k(p, caps);
+        if (r || c >= max || !hit(p)) return r;
+        p += step;
+        c++;
+      }
+    }
+    const inside = captures(body);
+    const python = this.parsed.flavour === 'python';
+    /**
+     * `block` stops endless loops over empty matches. Python: where the last
+     * optional pass started. PCRE2: where an unlimited loop just matched nothing.
+     */
+    const pass = (count: number, p: number, c: Caps, block: number): Caps | null => {
+      this.tick();
+      const more = (): Caps | null => {
+        if (count >= max || (count >= min && block === p)) return null;
+        let start = c;
+        if (this.js && inside.length) {
+          const cleared = c.slice();
+          for (const g of inside) cleared[g] = null;
+          start = cleared;
+        }
+        return this.m(body, p, start, back, (q, d) => {
+          if (this.js && count >= min && q === p) return null;
+          return pass(count + 1, q, d, python ? (count >= min ? p : -1) : !this.js && max === Infinity && q === p ? p : -1);
+        });
+      };
+      if (count < min) return more();
+      return kind === 'greedy' ? (more() ?? k(p, c)) : (k(p, c) ?? more());
+    };
+    return pass(0, pos, caps, -1);
+  }
+
+  at(pos: number, notEmpty: boolean): Caps | null {
+    const start: Span[] = Array.from({ length: this.parsed.groupCount + 1 }, () => null);
+    return this.m(this.parsed.node, pos, start, false, (p, c) => {
+      if (notEmpty && p === pos) return null;
+      const out = c.slice();
+      out[0] = [pos, p];
+      return out;
+    });
+  }
+
+  all(firstOnly: boolean): Match[] {
+    const out: Match[] = [];
+    const n = this.text.length;
+    let pos = 0;
+    let retry = false;
+    while (pos <= n) {
+      let hit = this.at(pos, retry);
+      if (!hit && retry) {
+        retry = false;
+        pos++;
+        continue;
+      }
+      if (!hit && this.parsed.sticky) break;
+      while (!hit && ++pos <= n) hit = this.at(pos, false);
+      if (!hit) break;
+      out.push(hit.map((s) => s && [this.index[s[0]]!, this.index[s[1]]!]));
+      if (firstOnly) break;
+      const [s, e] = hit[0]!;
+      pos = e;
+      retry = s === e && !this.js;
+      if (s === e && this.js) pos++;
+    }
+    return out;
+  }
+}
+
+const utf8 = (cp: number): number[] => {
+  if (cp < 0x80) return [cp];
+  if (cp < 0x800) return [0xc0 | (cp >> 6), 0x80 | (cp & 63)];
+  if (cp < 0x10000) return [0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)];
+  return [0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)];
+};
+
+/** All matches of a parsed pattern. Throws StepLimit when the work gets too large. */
+export const simulate = (parsed: Parsed, input: string, options: { limit?: number; firstOnly?: boolean } = {}): Match[] => {
+  const m = new Matcher(parsed, input, options.limit ?? 200_000);
+
+  m.index.push(input.length);
+  try {
+    return m.all(options.firstOnly ?? false);
+  } catch (e) {
+    if (e instanceof RangeError) throw new StepLimit();
+    throw e;
+  }
+};

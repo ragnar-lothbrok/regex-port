@@ -1,0 +1,61 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python: '3.14', pcre2: '10.50' }
+          - { python: '3.11', pcre2: '10.43' }
+    name: test (Python ${{ matrix.python }}, PCRE2 ${{ matrix.pcre2 }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build PCRE2
+        run: |
+          curl -fsSL "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${{ matrix.pcre2 }}/pcre2-${{ matrix.pcre2 }}.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/pcre2-${{ matrix.pcre2 }}"
+          ./configure --disable-static --prefix="$RUNNER_TEMP/pcre2" > /dev/null
+          make -j4 libpcre2-8.la > /dev/null
+          echo "PCRE2_LIB=$PWD/.libs/libpcre2-8.so" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm test
+
+  pages:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5

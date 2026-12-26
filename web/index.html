@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>regex-port: convert a regex between JavaScript, Python and PCRE2</title>
+<meta name="description" content="Convert a regex between JavaScript, Python re and PCRE2, and see where the behaviour differs. Runs in your browser.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>regex-port</h1>
+    <p>Move a regex between JavaScript, Python and PCRE2, and see what changes on the way.</p>
+  </div>
+  <a href="https://github.com/ragnar-lothbrok/regex-port">Source on GitHub</a>
+</header>
+
+<main>
+  <section class="examples" aria-label="Examples">
+    <span>Try:</span>
+    <div id="examples"></div>
+  </section>
+
+  <div class="columns">
+    <section class="panel" aria-labelledby="from-title">
+      <div class="panel-head">
+        <h2 id="from-title">Source</h2>
+        <select id="from" aria-label="Source flavour"></select>
+      </div>
+      <label for="pattern">Pattern</label>
+      <textarea id="pattern" class="code" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+      <fieldset>
+        <legend>Flags</legend>
+        <div id="flags" class="flags"></div>
+      </fieldset>
+      <label for="replacement">Replacement string <span class="soft">(optional)</span></label>
+      <input id="replacement" class="code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">
+      <p id="error" class="error" role="alert" hidden></p>
+    </section>
+
+    <button id="swap" type="button" class="swap" title="Swap source and target">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9h15l-4-4M20 15H5l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Swap</span>
+    </button>
+
+    <section class="panel" aria-labelledby="to-title">
+      <div class="panel-head">
+        <h2 id="to-title">Converted</h2>
+        <select id="to" aria-label="Target flavour"></select>
+      </div>
+      <div id="output" aria-live="polite"></div>
+    </section>
+  </div>
+
+  <section aria-labelledby="notes-title">
+    <h2 id="notes-title">What changed</h2>
+    <div id="notes" class="notes"></div>
+    <p id="backtracking" class="backtracking" aria-live="polite"></p>
+  </section>
+
+  <section aria-labelledby="matches-title">
+    <h2 id="matches-title">Compare matches</h2>
+    <label for="text">Sample text</label>
+    <textarea id="text" class="code" rows="4" spellcheck="false"></textarea>
+    <p id="verdict" class="verdict" aria-live="polite"></p>
+    <div class="columns even">
+      <div id="matches-from" class="panel result"></div>
+      <div id="matches-to" class="panel result"></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>Everything runs in your browser; nothing you type is sent anywhere. JavaScript matches come from your browser's own engine. Python and PCRE2 matches come from a simulator that is tested against the real engines.</p>
+  <p>Backtracking check by <a href="https://makenowjust-labs.github.io/recheck/">recheck</a>. <a href="THIRD_PARTY_LICENSES.txt">Licences</a>.</p>
+</footer>
+</body>
+</html>

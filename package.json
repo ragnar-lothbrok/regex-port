@@ -1,0 +1,53 @@
+{
+  "name": "regex-port",
+  "version": "0.1.0",
+  "description": "Convert a regex between JavaScript, Python re and PCRE2, and see where the behaviour differs.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Raghunandan Gupta",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ragnar-lothbrok/regex-port.git"
+  },
+  "homepage": "https://ragnar-lothbrok.github.io/regex-port/",
+  "keywords": [
+    "regex",
+    "regexp",
+    "pcre2",
+    "python",
+    "javascript",
+    "converter"
+  ],
+  "bin": {
+    "regex-port": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./backtracking": {
+      "types": "./dist/types/backtracking.d.ts",
+      "default": "./dist/backtracking.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs && tsc --emitDeclarationOnly --outDir dist/types",
+    "typecheck": "tsc -p tsconfig.web.json",
+    "test": "npm run typecheck && node --test test/*.test.ts",
+    "fuzz": "node test/fuzz.ts",
+    "prepare": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "recheck": "^4.6.2",
+    "typescript": "^7.1.2"
+  }
+}

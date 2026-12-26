@@ -1,0 +1,240 @@
+/**
+ * Random patterns, converted in every direction and run on the real engines.
+ *   node test/fuzz.ts [patterns per flavour] [seed]
+ * Fails when a conversion without a "differs" note gives a different result,
+ * when a converted pattern does not compile, or when the simulator disagrees
+ * with the real engine.
+ */
+import { type Conversion, type Flavour, type Match, RegexSyntaxError, StepLimit, convert, parse, simulate } from '../src/index.ts';
+import { align, random, sample } from '../src/witness.ts';
+import { type Job, type Result, needsPlainPcre, round, run, versions } from './harness.ts';
+
+const ALL: Flavour[] = ['js', 'python', 'pcre2'];
+
+const generator = (flavour: Flavour, rnd: () => number) => {
+  const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
+  const js = flavour === 'js';
+  const pcre = flavour === 'pcre2';
+  let groups = 0;
+  let closed: number[] = [];
+  let names: string[] = [];
+  const chars = ['a', 'b', 'c', 'k', 's', 'i', '1', '_', ' ', '-', '\\n', '\\t', '\\.', '\\r', 'é', 'K', '\\x41', 'ß', ',', '\\-', '#', '/', '"', js || !pcre ? '\\u2028' : '\\x{2028}', '😀'];
+  const esc = ['\\d', '\\w', '\\s', '\\D', '\\W', '\\S', ...(pcre ? ['\\h', '\\v', '\\H', '\\V'] : [])];
+  const cls = (): string => {
+    const n = 1 + Math.floor(rnd() * 3);
+    let s = '';
+    for (let i = 0; i < n; i++) s += pick([() => pick(['a-c', 'a-z', 'A-Z', '0-9', 'k', 's', 'b', '1', '_', '.', 'é', '\\n', '\\]', '\\\\', 'à-ý', '^', '&', '[' , ' ']), () => pick(esc), ...(pcre ? [() => pick(['[:alpha:]', '[:digit:]', '[:^space:]', '[:word:]', '[:lower:]', '[:punct:]'])] : [])])();
+    return `[${rnd() < 0.3 ? '^' : s.startsWith('^') ? 'x' : ''}${s}]`;
+  };
+  const atom = (d: number): string => {
+    const r = rnd();
+    if (r < 0.38 || d <= 0) return pick(chars);
+    if (r < 0.46) return '.';
+    if (r < 0.56) return pick(esc);
+    if (r < 0.66) return cls();
+    if (r < 0.8) {
+      const n = ++groups;
+      const named = rnd() < 0.15;
+      const name = `n${n}`;
+      const body = alt(d - 1);
+      closed.push(n);
+      if (named) names.push(name);
+      return `(${named ? (flavour === 'python' ? `?P<${name}>` : `?<${name}>`) : ''}${body})`;
+    }
+    if (r < 0.86) return `(?:${alt(d - 1)})`;
+    if (r < 0.9 && !js) return `(?>${alt(d - 1)})`;
+    if (r < 0.94 && closed.length) {
+      if (names.length && rnd() < 0.3) return flavour === 'python' ? `(?P=${pick(names)})` : `\\k<${pick(names)}>`;
+      return `(?:\\${pick(closed)})`;
+    }
+    if (r < 0.96 && !js) return `(?${pick(['i', 's', 'm', 'i', 'im'])}${rnd() < 0.3 ? '-' + pick(['s', 'i']) : ''}:${alt(d - 1)})`.replace(/\?(i|s|m|im)-\1/, '?$1');
+    if (r < 0.975 && !js && closed.length) return `(?(${pick(closed)})${pick(chars)}|${pick(chars)})`;
+    if (pcre && rnd() < 0.5) return pick(['\\R', '\\N', '\\p{L}', '\\p{Lu}', '\\P{Nd}', '\\Qa.b\\E', '(?i)', '(?s)']);
+    return pick(chars);
+  };
+  const zero = (d: number): string =>
+    pick([() => '^', () => '$', () => '\\b', () => '\\B', () => `(?=${alt(d - 1)})`, () => `(?!${alt(d - 1)})`, () => `(?<=${pick(['a', 'ab', '\\w', '^', '[ab]c', 'a|bc', '\\b.', '(a)'])})`, () => `(?<!${pick(['a', 'ab', '\\s', '^', 'k|1'])})`, ...(js ? [] : [() => '\\A', () => '\\Z']), ...(pcre ? [() => '\\z'] : [])])().replace('((a))', () => (groups++, closed.push(groups), '((a))'));
+  const quant = (): string => pick(['*', '+', '?', '{2}', '{1,2}', '{0,2}', '{1,}', '*', '+', '?']) + pick(['', '', '', '?', js ? '' : '+']);
+  const seq = (d: number): string => {
+    const n = 1 + Math.floor(rnd() * 3.5);
+    let s = '';
+    for (let i = 0; i < n; i++) {
+      if (rnd() < 0.14) {
+        s += zero(d);
+        continue;
+      }
+      const before = groups;
+      let a = atom(d);
+      if (rnd() < 0.35 && !/^\(\?[is]\)$/.test(a) && before >= 0) a += quant();
+      s += a;
+    }
+    return s;
+  };
+  const alt = (d: number): string => {
+    let s = rnd() < 0.05 ? '' : seq(d);
+    while (rnd() < 0.18) s += `|${rnd() < 0.1 ? '' : seq(d)}`;
+    return s;
+  };
+  return (): { pattern: string; flags: string } => {
+    groups = 0;
+    closed = [];
+    names = [];
+    const pattern = alt(3);
+    const letters = js ? ['i', 'm', 's', 'u', 'u', 'y'] : flavour === 'python' ? ['i', 'm', 's', 'a', 'x'] : ['i', 'm', 's', 'u', 'u', 'u', 'D', 'U', 'A', 'x'];
+    let flags = '';
+    for (const f of letters) if (!flags.includes(f) && rnd() < (f === 'u' ? 0.5 : f === 'i' ? 0.35 : f === 'x' || f === 'U' || f === 'A' || f === 'y' ? 0.06 : 0.2)) flags += f;
+    return { pattern, flags };
+  };
+};
+
+/** Before Python 3.14, \B did not match in an empty string. The tool follows 3.14. */
+const oldPython = Number(versions().python!.split('.')[1]) < 14;
+
+const text = (m: Match[]) => JSON.stringify(m.map((x) => x.map((s) => s && s.map(round))));
+
+export type Failure = { kind: string; from: Flavour; pattern: string; flags: string; to?: Flavour; toPattern?: string; toFlags?: string; input?: string; expected?: string; got?: string };
+export type Stats = Record<string, number>;
+
+/** Checks a list of patterns against the engines. Shared by the fuzzer and the corpus test. */
+export const check = (cases: { from: Flavour; pattern: string; flags: string; inputs?: string[] }[], inputsEach: number, seed: number): { failures: Failure[]; stats: Stats } => {
+  const rnd = random(seed);
+  const failures: Failure[] = [];
+  const stats: Stats = {};
+  const bump = (k: string, by = 1) => (stats[k] = (stats[k] ?? 0) + by);
+  const probe = run(cases.map((c) => ({ flavour: c.from, pattern: c.pattern, flags: c.flags, input: '' })));
+  const jobs: Job[] = [];
+  const after: ((r: Result[]) => void)[] = [];
+  const add = (...js: Job[]): number => jobs.push(...js) - js.length;
+
+  cases.forEach((c, idx) => {
+    const base = { from: c.from, pattern: c.pattern, flags: c.flags };
+    const sourceError = probe[idx]!.error;
+    let src;
+    try {
+      src = parse(c.pattern, c.flags, c.from);
+    } catch (e) {
+      if (!(e instanceof RegexSyntaxError)) failures.push({ kind: 'crash', ...base, got: (e as Error).stack });
+      else if (!sourceError) failures.push({ kind: 'parser rejected a valid pattern', ...base, got: e.message });
+      bump('invalid source');
+      return;
+    }
+    if (sourceError && !src.notes.some((n) => n.kind === 'cannot')) {
+      if (!/fixed-width|too many|not limited|match limit/.test(sourceError)) failures.push({ kind: 'parser accepted an invalid pattern', ...base, got: sourceError });
+      return;
+    }
+    if (sourceError) return;
+    bump(`patterns ${c.from}`);
+    const known = src.notes.every((n) => n.kind !== 'cannot');
+    const inputs = new Set(c.inputs ?? []);
+    for (let i = 0; i < inputsEach; i++) inputs.add(sample(src.node, rnd).slice(0, 24));
+    // Skip inputs that need a lot of backtracking: the real engines have no time limit here.
+    const quick = (p: Parameters<typeof simulate>[0], s: string) => {
+      try {
+        simulate(p, s, { limit: 20_000 });
+        return true;
+      } catch (e) {
+        if (e instanceof StepLimit) return false;
+        throw e;
+      }
+    };
+    const list = [...inputs].filter((s) => !(oldPython && s === '' && c.from === 'python' && c.pattern.includes('\\B')) && (!known || quick(src, s)) && !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s));
+    const sourceAt = list.map((input) => add({ flavour: c.from, pattern: c.pattern, flags: c.flags, input, noAutoPossess: needsPlainPcre(c.from, c.pattern) }));
+
+    if (known)
+      list.forEach((input, i) => {
+        let sim: string;
+        try {
+          sim = text(simulate(src, input));
+        } catch (e) {
+          if (e instanceof StepLimit) return;
+          throw e;
+        }
+        after.push((r) => {
+          const real = r[sourceAt[i]!]!;
+          bump('simulator checks');
+          if (real.error) return;
+          if (JSON.stringify(real.matches) !== sim) failures.push({ kind: 'simulator', ...base, input, expected: JSON.stringify(real.matches), got: sim });
+        });
+      });
+
+    for (const to of ALL) {
+      if (to === c.from) continue;
+      let r: Conversion;
+      try {
+        r = convert(c.pattern, { from: c.from, to, flags: c.flags, examples: false });
+      } catch (e) {
+        failures.push({ kind: 'crash', ...base, to, got: (e as Error).stack });
+        continue;
+      }
+      const way = `${c.from}>${to}`;
+      if (r.pattern === null) {
+        bump(`${way} cannot`);
+        continue;
+      }
+      const differs = r.notes.some((n) => n.kind === 'differs');
+      bump(`${way} ${differs ? 'differs' : 'safe'}`);
+      const target = { toPattern: r.pattern, toFlags: r.flags };
+      let parsedTarget;
+      try {
+        parsedTarget = parse(r.pattern, r.flags, to);
+      } catch (e) {
+        failures.push({ kind: 'converted pattern is not valid', ...base, to, ...target, got: (e as Error).message });
+        continue;
+      }
+      list.forEach((input, i) => {
+        if (!quick(parsedTarget, input)) return void bump('skipped slow inputs');
+        const at = add({ flavour: to, pattern: r.pattern!, flags: r.flags, input });
+        let sim: string | null = null;
+        try {
+          sim = text(simulate(parsedTarget, input));
+        } catch {
+          // too slow
+        }
+        after.push((res) => {
+          const a = res[sourceAt[i]!]!;
+          const b = res[at]!;
+          if (b.error) {
+            if (!/limit/.test(b.error)) failures.push({ kind: 'converted pattern does not compile', ...base, to, ...target, got: b.error });
+            return;
+          }
+          if (sim !== null && sim !== JSON.stringify(b.matches)) failures.push({ kind: 'simulator', from: to, pattern: r.pattern!, flags: r.flags, input, expected: JSON.stringify(b.matches), got: sim });
+          if (a.error) return;
+          bump(`${way} comparisons`);
+          const want = JSON.stringify(a.matches);
+          const got = JSON.stringify(align(b.matches!, r.groups));
+          if (want !== got) {
+            if (differs) bump(`${way} differences that were announced`);
+            else failures.push({ kind: 'silent difference', ...base, to, ...target, input, expected: want, got });
+          }
+        });
+      });
+    }
+  });
+  const results: Result[] = [];
+  for (let i = 0; i < jobs.length; i += 60000) results.push(...run(jobs.slice(i, i + 60000)));
+  for (const f of after) f(results);
+  return { failures, stats };
+};
+
+/** `count` random patterns for each source flavour. */
+export const randomCases = (count: number, seed: number): { from: Flavour; pattern: string; flags: string }[] => {
+  const rnd = random(seed);
+  return ALL.flatMap((from) => {
+    const next = generator(from, rnd);
+    return Array.from({ length: count }, () => ({ from, ...next() }));
+  });
+};
+
+if (process.argv[1] === import.meta.filename) {
+  const seed = Number(process.argv[3] ?? 1);
+  const { failures, stats } = check(randomCases(Number(process.argv[2] ?? 2000), seed), 8, seed);
+  console.log(stats);
+  const kinds = new Map<string, Failure[]>();
+  for (const f of failures) kinds.set(`${f.kind} ${f.from}${f.to ? '>' + f.to : ''}`, [...(kinds.get(`${f.kind} ${f.from}${f.to ? '>' + f.to : ''}`) ?? []), f]);
+  for (const [k, fs] of kinds) {
+    console.log(`\n## ${k}: ${fs.length}`);
+    fs.sort((a, b) => a.pattern.length + (a.input?.length ?? 0) - b.pattern.length - (b.input?.length ?? 0));
+    for (const f of fs.slice(0, Number(process.argv[4] ?? 5))) console.log(`  /${f.pattern}/${f.flags}${f.toPattern !== undefined ? ` => /${f.toPattern}/${f.toFlags}` : ''}  ${f.input !== undefined ? JSON.stringify(f.input) : ''} want ${f.expected ?? ''} got ${f.got ?? ''}`);
+  }
+  process.exitCode = failures.length ? 1 : 0;
+}

@@ -1,0 +1,127 @@
+/**
+ * The tree every flavour is parsed into. Nodes describe what a construct
+ * matches, not how it was written, so `$` in JavaScript and `$` in Python
+ * become different nodes.
+ */
+export type Flavour = 'js' | 'python' | 'pcre2';
+
+/** Which characters count as "the same letter" when ignoring case. */
+export type Fold = 'ascii' | 'js' | 'uni' | 'py' | 'pylow'; // pylow: Python backreferences
+
+/** Which characters a shorthand such as \w stands for. */
+export type EscMode = 'ascii' | 'js' | 'jsiu' | 'uni' | 'py' | 'pcre';
+export type EscKind = 'd' | 'w' | 's' | 'h' | 'v';
+
+export type Prop = {
+  /** gc: general category, sc: script, scx: script extensions, bin: binary property. */
+  kind: 'gc' | 'sc' | 'scx' | 'bin';
+  value: string;
+};
+
+export type SetItem =
+  | { t: 'range'; lo: number; hi: number }
+  | { t: 'ranges'; ranges: [number, number][]; neg: boolean }
+  | { t: 'esc'; k: EscKind; mode: EscMode; neg: boolean }
+  | { t: 'prop'; prop: Prop; neg: boolean };
+
+export type AssertKind =
+  | 'search' // where this search started (\G); removed or rejected by the parser
+  | 'bos' // start of the text
+  | 'eos' // very end of the text
+  | 'eosnl' // end of the text, or before one final \n
+  | 'bolLf' // start, or after any \n
+  | 'bolPcre' // start, or after a \n that is not the last character
+  | 'bolJs' // start, or after \n \r U+2028 U+2029
+  | 'eolLf' // end, or before any \n
+  | 'eolJs'; // end, or before \n \r U+2028 U+2029
+
+export type Node =
+  | { t: 'empty' }
+  | { t: 'never' }
+  | { t: 'char'; cp: number; i: Fold | null }
+  | { t: 'set'; neg: boolean; items: SetItem[]; i: Fold | null }
+  | { t: 'dot'; excl: 'none' | 'lf' | 'js' }
+  | { t: 'assert'; k: AssertKind }
+  | { t: 'wordb'; neg: boolean; mode: EscMode }
+  | { t: 'group'; n: number; name: string | null; body: Node }
+  | { t: 'atomic'; body: Node }
+  | { t: 'look'; ahead: boolean; neg: boolean; body: Node }
+  | { t: 'quant'; min: number; max: number; kind: 'greedy' | 'lazy' | 'possessive'; body: Node }
+  | { t: 'backref'; n: number; i: Fold | null }
+  | { t: 'cond'; n: number; yes: Node; no: Node }
+  | { t: 'seq'; items: Node[] }
+  | { t: 'alt'; items: Node[] };
+
+export type NoteKind = 'safe' | 'differs' | 'cannot';
+
+export type Example = {
+  /** A small pattern in the source flavour that shows the difference on its own. */
+  pattern: string;
+  flags: string;
+  /** The same small pattern after conversion. */
+  toPattern: string;
+  toFlags: string;
+  input: string;
+};
+
+export type Note = {
+  kind: NoteKind;
+  /** Stable identifier, for example "dollar-newline". */
+  code: string;
+  message: string;
+  /** Position in the source pattern, when the note is about one place. */
+  index?: number;
+  example?: Example;
+};
+
+/** What one step of the engine's text cursor is. */
+export type Unit = 'codepoint' | 'utf16' | 'byte';
+
+export type Parsed = {
+  flavour: Flavour;
+  node: Node;
+  groupCount: number;
+  names: Map<string, number>;
+  unit: Unit;
+  /** Matches must start exactly where the search starts. */
+  sticky: boolean;
+  notes: Note[];
+};
+
+export class RegexSyntaxError extends Error {
+  index: number;
+  constructor(message: string, index: number) {
+    super(message);
+    this.name = 'RegexSyntaxError';
+    this.index = index;
+  }
+}
+
+export const children = (n: Node): Node[] => {
+  switch (n.t) {
+    case 'group':
+    case 'atomic':
+    case 'look':
+    case 'quant':
+      return [n.body];
+    case 'cond':
+      return [n.yes, n.no];
+    case 'seq':
+    case 'alt':
+      return n.items;
+    default:
+      return [];
+  }
+};
+
+export const walk = (n: Node, visit: (n: Node) => void): void => {
+  visit(n);
+  for (const c of children(n)) walk(c, visit);
+};
+
+export const some = (n: Node, test: (n: Node) => boolean): boolean => test(n) || children(n).some((c) => some(c, test));
+
+export const seq = (items: Node[]): Node => {
+  const flat = items.flatMap((x) => (x.t === 'seq' ? x.items : x.t === 'empty' ? [] : [x]));
+  return flat.length === 0 ? { t: 'empty' } : flat.length === 1 ? flat[0]! : { t: 'seq', items: flat };
+};

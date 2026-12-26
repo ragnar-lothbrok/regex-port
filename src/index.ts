@@ -1,0 +1,95 @@
+import { type Example, type Flavour, type Note, type Parsed, RegexSyntaxError } from './ast.ts';
+import { type Draft, flavourName, generate } from './generate.ts';
+import { parse } from './parse.ts';
+import { parseReplacement, writeReplacement } from './replacement.ts';
+import { type Match, StepLimit, simulate } from './simulate.ts';
+import { findWitness } from './witness.ts';
+
+export type { Example, Flavour, Match, Note, Parsed };
+export { FLAG_HELP, parse } from './parse.ts';
+export { RegexSyntaxError, StepLimit, flavourName, simulate };
+
+export type Options = {
+  from: Flavour;
+  to: Flavour;
+  flags?: string;
+  /** A replacement string in the source flavour, to convert along with the pattern. */
+  replacement?: string;
+  /** Look for an input on which the converted pattern behaves differently. Default true. */
+  examples?: boolean;
+};
+
+export type Conversion = {
+  /** The converted pattern, or null when some part cannot be converted. */
+  pattern: string | null;
+  flags: string;
+  /** Ready to paste: a JS literal, a re.compile(...) call, or a delimited PCRE pattern. */
+  code: string | null;
+  replacement: string | null;
+  notes: Note[];
+  /** groups[n] is the number of source group n in the converted pattern. */
+  groups: number[];
+  /** An input on which the two patterns give different results, when one was found. */
+  witness: Witness | null;
+};
+
+export type Witness = { input: string; source: Match[]; target: Match[] };
+
+const pythonCode = (pattern: string, flags: string): string => {
+  const names: Record<string, string> = { i: 're.IGNORECASE', m: 're.MULTILINE', s: 're.DOTALL', a: 're.ASCII' };
+  const fl = [...flags].map((f) => names[f]).filter(Boolean).join(' | ');
+  const quote = !pattern.includes('"') ? '"' : !pattern.includes("'") ? "'" : !pattern.includes('"""') && !pattern.endsWith('"') ? '"""' : null;
+  const lit = quote ? `r${quote}${pattern}${quote}` : JSON.stringify(pattern);
+  return `re.compile(${lit}${fl ? `, ${fl}` : ''})`;
+};
+
+const pcreCode = (pattern: string, flags: string): string => {
+  const d = ['/', '~', '#', '%', '!', '@'].find((c) => !pattern.includes(c));
+  return d ? `${d}${pattern}${d}${flags}` : `/${pattern.replace(/\//g, '\\/')}/${flags}`;
+};
+
+export const toCode = (pattern: string, flags: string, flavour: Flavour): string =>
+  flavour === 'js' ? `/${pattern || '(?:)'}/${flags}` : flavour === 'python' ? pythonCode(pattern, flags) : pcreCode(pattern, flags);
+
+const attachExample = (d: Draft, from: Flavour, to: Flavour, wide: boolean): Note => {
+  const { ask, ...note } = d;
+  if (!ask) return note;
+  const parsed = parse(ask.pattern, ask.flags, from);
+  const small = generate(parsed, to, wide);
+  if ([...parsed.notes, ...small.notes].some((n) => n.kind === 'cannot')) return note;
+  const example: Example = { ...ask, toPattern: small.pattern, toFlags: small.flags };
+  return { ...note, example };
+};
+
+/** Convert a pattern. Throws RegexSyntaxError when the source pattern is not valid. */
+export const convert = (pattern: string, options: Options): Conversion => {
+  const { from, to, flags = '', replacement, examples = true } = options;
+  const parsed = parse(pattern, flags, from);
+  const repl = replacement === undefined ? null : parseReplacement(replacement, from, parsed);
+
+  if (from === to) return { pattern, flags, code: toCode(pattern, flags, to), replacement: replacement ?? null, notes: [], groups: Array.from({ length: parsed.groupCount + 1 }, (_, i) => i), witness: null };
+
+  const drafts: Draft[] = [...parsed.notes];
+  const g = generate(parsed, to);
+  drafts.push(...g.notes);
+  if (from === 'js' && /[gd]/.test(flags))
+    drafts.push({ kind: 'safe', code: 'call-flags', message: `${flags.includes('g') ? 'g' : 'd'} is not part of the pattern outside JavaScript. ${flags.includes('g') ? (to === 'python' ? 'Use finditer(), findall() or sub() to work on every match.' : 'Use preg_match_all() in PHP, or call pcre2_match() in a loop.') : 'Match positions are always available.'}` });
+  const written = repl && writeReplacement(repl, to, g.groups, (d) => drafts.push(d));
+  if (repl && to === 'pcre2' && repl.some((p) => p.t === 'group' && p.n > 0))
+    drafts.push({ kind: 'safe', code: 'replacement-unset', message: 'pcre2_substitute() reports an error for a group that did not match unless PCRE2_SUBSTITUTE_UNSET_EMPTY is set. JavaScript and Python insert an empty string.' });
+
+  const order = { cannot: 0, differs: 1, safe: 2 };
+  const notes = drafts.map((d) => (examples ? attachExample(d, from, to, g.wide) : (({ ask: _, ...n }) => n)(d))).sort((a, b) => order[a.kind] - order[b.kind]);
+  const blocked = notes.some((n) => n.kind === 'cannot');
+  const result: Conversion = {
+    pattern: blocked ? null : g.pattern,
+    flags: blocked ? '' : g.flags,
+    code: blocked ? null : toCode(g.pattern, g.flags, to),
+    replacement: blocked ? null : written,
+    notes,
+    groups: g.groups,
+    witness: null,
+  };
+  if (examples && !blocked && notes.some((n) => n.kind === 'differs')) result.witness = findWitness(parsed, parse(g.pattern, g.flags, to), g.groups);
+  return result;
+};

@@ -1,0 +1,104 @@
+/** Translates replacement strings: "$1" in JavaScript, "\1" in Python, "${1}" in PCRE2. */
+import { type Flavour, type Parsed, RegexSyntaxError } from './ast.ts';
+import { type Draft, flavourName } from './generate.ts';
+
+export type Piece = { t: 'text'; s: string } | { t: 'group'; n: number } | { t: 'before' } | { t: 'after' } | { t: 'input' };
+
+export const parseReplacement = (src: string, flavour: Flavour, parsed: Parsed): Piece[] => {
+  const out: Piece[] = [];
+  const text = (s: string) => {
+    const last = out[out.length - 1];
+    if (last?.t === 'text') last.s += s;
+    else out.push({ t: 'text', s });
+  };
+  const total = parsed.groupCount;
+  const group = (n: number, at: number) => {
+    if (n > total) throw new RegexSyntaxError(`The replacement refers to group ${n}, which does not exist`, at);
+    out.push({ t: 'group', n });
+  };
+  const named = (name: string, at: number) => {
+    const n = parsed.names.get(name);
+    if (n === undefined) throw new RegexSyntaxError(`The replacement refers to an unknown group "${name}"`, at);
+    out.push({ t: 'group', n });
+  };
+  let i = 0;
+  const take = (re: RegExp): RegExpExecArray | null => {
+    const m = re.exec(src.slice(i));
+    if (m) i += m[0].length;
+    return m;
+  };
+  while (i < src.length) {
+    const at = i;
+    let m: RegExpExecArray | null;
+    if (flavour === 'js') {
+      if ((m = take(/^[^$]+/))) text(m[0]);
+      else if (take(/^\$\$/)) text('$');
+      else if (take(/^\$&/)) out.push({ t: 'group', n: 0 });
+      else if (take(/^\$`/)) out.push({ t: 'before' });
+      else if (take(/^\$'/)) out.push({ t: 'after' });
+      else if ((m = /^\$(\d\d?)/.exec(src.slice(i)))) {
+        const two = Number(m[1]);
+        const one = Number(m[1]![0]);
+        if (m[1]!.length === 2 && two >= 1 && two <= total) {
+          out.push({ t: 'group', n: two });
+          i += 3;
+        } else if (one >= 1 && one <= total) {
+          out.push({ t: 'group', n: one });
+          i += 2;
+        } else {
+          text('$');
+          i++;
+        }
+      } else if (parsed.names.size && (m = take(/^\$<([^>]*)>/))) {
+        const n = parsed.names.get(m[1]!);
+        if (n !== undefined) out.push({ t: 'group', n }); // unknown names give an empty string
+      } else {
+        text('$');
+        i++;
+      }
+    } else if (flavour === 'python') {
+      if ((m = take(/^[^\\]+/))) text(m[0]);
+      else if ((m = take(/^\\g<([^>]*)>/))) {
+        if (/^\d+$/.test(m[1]!)) group(Number(m[1]), at);
+        else named(m[1]!, at);
+      } else if ((m = take(/^\\(0[0-7]{0,2}|[0-3][0-7]{2})/))) text(String.fromCharCode(parseInt(m[1]!, 8)));
+      else if ((m = take(/^\\([1-9]\d?)/))) group(Number(m[1]), at);
+      else if ((m = take(/^\\([\s\S])/))) {
+        const simple: Record<string, string> = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\' };
+        const c = m[1]!;
+        if (simple[c] !== undefined) text(simple[c]!);
+        else if (/[a-zA-Z]/.test(c)) throw new RegexSyntaxError(`Unknown escape \\${c} in the replacement`, at);
+        else text(`\\${c}`);
+      } else throw new RegexSyntaxError('The replacement ends with a backslash', at);
+    } else {
+      if ((m = take(/^[^$]+/))) text(m[0]);
+      else if (take(/^\$\$/)) text('$');
+      else if (take(/^\$&/)) out.push({ t: 'group', n: 0 });
+      else if (take(/^\$`/)) out.push({ t: 'before' });
+      else if (take(/^\$'/)) out.push({ t: 'after' });
+      else if (take(/^\$_/)) out.push({ t: 'input' });
+      else if ((m = take(/^\$(?:(\d+)|\{(\d+)\})/))) group(Number(m[1] ?? m[2]), at);
+      else if ((m = take(/^\$(?:([\p{L}_][\p{L}\p{N}_]*)|\{([\p{L}_][\p{L}\p{N}_]*)\}|<([^>]*)>)/u))) named((m[1] ?? m[2] ?? m[3])!, at);
+      else throw new RegexSyntaxError('Unsupported $ sequence in the replacement', at);
+    }
+  }
+  return out;
+};
+
+export const writeReplacement = (pieces: Piece[], target: Flavour, groups: number[], note: (d: Draft) => void): string => {
+  let out = '';
+  for (const p of pieces) {
+    if (p.t === 'text') out += target === 'python' ? p.s.replace(/\\/g, '\\\\') : p.s.replace(/\$/g, '$$$$');
+    else if (p.t === 'group') {
+      const n = groups[p.n] ?? p.n;
+      if (target === 'python') out += `\\g<${n}>`;
+      else if (target === 'pcre2') out += `\${${n}}`;
+      else out += n === 0 ? '$&' : `$${String(n).padStart(2, '0')}`;
+    } else if (target === 'python' || (p.t === 'input' && target === 'js')) {
+      const what = p.t === 'before' ? 'the text before the match' : p.t === 'after' ? 'the text after the match' : 'the whole input';
+      note({ kind: 'cannot', code: 'replacement', message: `${flavourName(target)} replacement strings cannot insert ${what}. Pass a function instead of a string.` });
+    } else out += p.t === 'before' ? '$`' : p.t === 'after' ? "$'" : '$_';
+  }
+  if (target === 'js') out = out.replace(/\$0([1-9])(?!\d)/g, '$$$1'); // $01 -> $1 where no digit follows
+  return out;
+};
