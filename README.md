@@ -34,16 +34,73 @@ npx github:ragnar-lothbrok/regex-port --from python --to js 'cat$'
 REWRITTEN SAFELY  "$" in Python also matches just before a final newline, so "cat$" finds "cat" in "cat\n". JavaScript's $ does not, so it was written as (?=\n?$).
 ```
 
+The first run asks to install the package from GitHub and takes a little longer, because it builds the tool. Nothing is installed globally.
+
 More examples:
 
 ```sh
-regex-port -f js -t python '/(?<y>\d{4})-(?<m>\d\d)/' --replace '$<m>/$<y>'
-regex-port -f pcre2 -t js '/(?>a+)b/u' --text 'aab ab' --json
+npx github:ragnar-lothbrok/regex-port -f js -t python '/(?<y>\d{4})-(?<m>\d\d)/' --replace '$<m>/$<y>'
+npx github:ragnar-lothbrok/regex-port -f python -t pcre2 --flags im '^\w+$'
+npx github:ragnar-lothbrok/regex-port -f pcre2 -t js '/(?>a+)b/u' --text 'aab ab' --json
+echo 'cat$' | npx github:ragnar-lothbrok/regex-port -f python -t js -
 ```
 
-The exit code is 0 for a clean conversion, 1 when something behaves differently, 2 when the pattern cannot be converted and 3 for an invalid pattern. This makes it usable in scripts.
+You can also work from a clone, where the command is `node dist/cli.js`:
 
-As a library, from a clone (it is not on npm):
+```sh
+git clone https://github.com/ragnar-lothbrok/regex-port.git
+cd regex-port
+npm ci
+node dist/cli.js --from python --to js 'cat$'
+```
+
+## Command line
+
+`regex-port --from <flavour> --to <flavour> [options] <pattern>`
+
+| Option | Meaning |
+| --- | --- |
+| `-f`, `--from` | Source flavour: `js`, `python` or `pcre2` |
+| `-t`, `--to` | Target flavour, same names |
+| `-F`, `--flags` | Flags of the source pattern, for example `im` |
+| `-r`, `--replace` | A replacement string to convert as well |
+| `-x`, `--text` | Sample text. Prints the matches before and after, from the simulator |
+| `--json` | Print the whole result as JSON |
+| `--no-check` | Skip the backtracking check |
+| `-h`, `--help` | Show the help |
+
+- Other names for the flavours: `javascript` and `ecmascript` for `js`, `py` for `python`, `pcre` and `php` for `pcre2`.
+- For JavaScript and PCRE2 you can write `/pattern/flags` instead of using `--flags`. If you pass `--flags`, the slashes are read as part of the pattern.
+- Flags are the letters each language uses. PCRE2 flags follow PHP's modifiers: `u` means UTF plus Unicode properties, `D` is dollar-end-only, `A` is anchored and `U` is ungreedy.
+- Use `-` as the pattern to read it from standard input. One newline at the end is dropped.
+- If a pattern starts with a dash, put `--` before it: `... -f js -t python -- '-a+'`.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Converted, same behaviour |
+| 1 | Converted, but something behaves differently |
+| 2 | Cannot be converted |
+| 3 | The pattern is invalid, or the arguments are wrong |
+
+A pattern that uses something the tool refuses gives exit code 2 even if it is also invalid in another way.
+
+### Slow patterns
+
+Unless you pass `--no-check`, the tool also looks for patterns that can take a very long time on some inputs, and prints a warning with an example:
+
+```sh
+npx github:ragnar-lothbrok/regex-port -f js -t python '/^(a+)+$/u'
+```
+
+```text
+WARNING  This pattern can be very slow on some inputs (exponential backtracking), for example 'a' + 'a'.repeat(31) + '\x00'
+```
+
+This does not change the exit code. It is a warning, not a guarantee: no warning does not mean that the pattern is safe. The check uses [recheck](https://github.com/makenowjust-labs/recheck), which reads JavaScript, so other flavours are converted first. Patterns that have no JavaScript form are not checked; `--json` then shows `"status": "unknown"` with the reason.
+
+## Library
+
+It is not on npm. From a clone, after `npm ci`, save this as a file in the clone's folder:
 
 ```js
 import { convert } from './dist/index.js';
@@ -54,7 +111,19 @@ r.notes[0].kind; // 'differs'
 r.witness.input; // 'b'
 ```
 
-Flags are the letters each language uses. PCRE2 flags follow PHP's modifiers: `u` means UTF plus Unicode properties, `D` is dollar-end-only, `A` is anchored and `U` is ungreedy.
+`r.pattern` is `null` when the pattern cannot be converted. An invalid pattern throws `RegexSyntaxError`.
+
+The backtracking check is a separate entry, so that the converter stays small:
+
+```js
+import { checkBacktracking } from './dist/backtracking.js';
+
+const b = await checkBacktracking('^(a+)+$', 'u', 'js');
+b.status; // 'warning' ('ok' and 'unknown' are the others)
+b.growth; // 'exponential'
+```
+
+If you add the repository as a dependency (`npm install github:ragnar-lothbrok/regex-port`), the same two are `regex-port` and `regex-port/backtracking`. Both come with TypeScript types.
 
 ## Differences it handles
 
@@ -88,8 +157,9 @@ The rules come from the [ECMAScript specification](https://tc39.es/ecma262/#sec-
 
 `npm test` runs patterns on Node, on `python3` and on the PCRE2 library, before and after conversion, and compares every match position and every group.
 
-- A corpus of 633 pattern and flag combinations in [test/corpus.ts](test/corpus.ts), each converted to the other two flavours and run on about 12 inputs.
+- A corpus of 637 pattern and flag combinations in [test/corpus.ts](test/corpus.ts), each converted to the other two flavours and run on about 12 inputs.
 - 3,000 random patterns per run from a fixed seed. `npm run fuzz -- 3000 7` runs 3,000 per flavour with another seed.
+- 450 valid and invalid patterns, most of them in [test/syntax.txt](test/syntax.txt), to confirm that the tool rejects what the engines reject and that its output compiles.
 - Character classes and case folding for every assigned code point.
 - Every example shown to a user is run to confirm that it does show a difference.
 
@@ -109,13 +179,13 @@ Not supported, and refused with a reason:
 
 Good to know:
 
-- Results are for Python 3.11+ and PCRE2 10.43+. Older versions mostly work, but some syntax is newer than that. `\B` in an empty string follows Python 3.14.
+- Results are for Python 3.11+ and PCRE2 10.43+. Syntax follows the newest versions, so a few things are accepted that older ones reject (`\z` needs Python 3.14, group names over 32 characters need PCRE2 10.44). `\B` in an empty string follows Python 3.14.
 - Engines ship different Unicode versions, so newly added characters can differ.
 - With `i`, JavaScript treats U+0345 (a combining Greek mark) as a letter. This one is not reported.
 - PCRE2 has an optimisation called auto-possessification that is meant to be invisible but changes some results. In 10.49, `/.*\R/` does not match `"1\r"`, and `/ *(?>(?:xy)?) /` does not match two spaces. For PCRE2 patterns the tool follows the documented meaning, and it adds `(*NO_AUTO_POSSESS)` where its own output could be affected.
 - V8 reports empty matches between the two halves of an emoji even with the `u` flag, which the specification does not allow. The tests ignore those.
 - Python and PCRE2 matches shown on the page and by `--text` come from a simulator, not the engines. The tests compare it with the engines too.
-- The backtracking check is a warning, not a guarantee. It uses [recheck](https://github.com/makenowjust-labs/recheck), which reads JavaScript, so other flavours are converted first.
+- Patterns are checked for validity by this tool's own parser for Python and PCRE2, and by the running engine for JavaScript. Limits that depend on how an engine was built, such as the size of a compiled pattern, are not checked.
 
 For stepping through a match, use [regex101](https://regex101.com/).
 
@@ -129,4 +199,4 @@ npm run build
 
 ## Licence
 
-MIT. The built page and command line tool include recheck, also MIT. The idea of refusing what cannot be translated, with a clear error, owes a lot to [oniguruma-to-es](https://github.com/slevithan/oniguruma-to-es); no code was taken from it.
+[MIT](LICENSE). The built page and command line tool include recheck, also MIT. The idea of refusing what cannot be translated, with a clear error, owes a lot to [oniguruma-to-es](https://github.com/slevithan/oniguruma-to-es); no code was taken from it.

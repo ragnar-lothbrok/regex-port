@@ -46,7 +46,7 @@ export type Node =
   | { t: 'wordb'; neg: boolean; mode: EscMode }
   | { t: 'group'; n: number; name: string | null; body: Node }
   | { t: 'atomic'; body: Node }
-  | { t: 'look'; ahead: boolean; neg: boolean; body: Node }
+  | { t: 'look'; ahead: boolean; neg: boolean; body: Node; at?: number }
   | { t: 'quant'; min: number; max: number; kind: 'greedy' | 'lazy' | 'possessive'; body: Node }
   | { t: 'backref'; n: number; i: Fold | null }
   | { t: 'cond'; n: number; yes: Node; no: Node }

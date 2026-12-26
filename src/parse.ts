@@ -1,5 +1,5 @@
-import { type EscKind, type EscMode, type Flavour, type Fold, type Node, type Note, type Parsed, type Prop, RegexSyntaxError, type SetItem, type Unit, seq } from './ast.ts';
-import { canBacktrack } from './analyse.ts';
+import { type EscKind, type EscMode, type Flavour, type Fold, type Node, type Note, type Parsed, type Prop, RegexSyntaxError, type SetItem, type Unit, seq, walk } from './ast.ts';
+import { canBacktrack, groupBodies, len, pcreLookbehindError } from './analyse.ts';
 import { MAX_CP } from './charset.ts';
 import { parseJsProp, parsePcreProp } from './props.ts';
 
@@ -158,7 +158,8 @@ class Parser {
         } else if (rest.startsWith('?#')) {
           const e = this.src.indexOf(')', i);
           i = e < 0 ? this.src.length : e;
-        } else if (!/^[?*]/.test(rest) && !noCapture) this.totalGroups++;
+        } else if (/^\?\((?![?*])/.test(rest)) i += 2; // the condition in (?(1)...) is not a group
+        else if (!/^[?*]/.test(rest) && !noCapture) this.totalGroups++;
       }
     }
   }
@@ -175,9 +176,26 @@ class Parser {
       p.node.n = n;
     }
     node = this.liftG(node);
+    this.checkLookbehinds(node);
     if (this.droppedLayout)
       this.notes.unshift({ kind: 'safe', code: 'verbose', message: 'Comments and layout whitespace were removed. The converted pattern is written in the compact form.' });
     return { flavour: this.flavour, node, groupCount: this.groupCount, names: this.names, unit: this.unit, sticky: this.sticky, notes: this.notes };
+  }
+
+  /** Python and PCRE2 reject lookbehinds whose length they cannot work out. */
+  checkLookbehinds(root: Node): void {
+    if (this.js) return;
+    const groups = groupBodies(root);
+    walk(root, (n) => {
+      if (n.t !== 'look' || n.ahead) return;
+      if (this.pcre) {
+        const problem = pcreLookbehindError(n.body, groups, this.unit === 'byte');
+        if (problem) this.fail(problem, n.at);
+      } else {
+        const { min, max } = len(n.body, { groups });
+        if (min !== max) this.fail('Python needs a lookbehind to have a fixed length', n.at);
+      }
+    });
   }
 
   /** \G at the very start is the same as the sticky / anchored flag. */
@@ -197,11 +215,14 @@ class Parser {
   gSeen: Node[] = [];
 
   pythonGlobalFlags(): void {
+    let seen = this.st.a ? 'a' : '';
     for (;;) {
       if (this.st.x) this.skipLayout();
       const m = /^\(\?([a-zA-Z]+)\)/.exec(this.src.slice(this.pos));
       if (!m) return;
       this.pyFlags(m[1]!, this.st, true);
+      seen += m[1]!;
+      if (seen.includes('a') && seen.includes('u')) this.fail('ASCII and UNICODE flags are incompatible');
       this.pos += m[0].length;
     }
   }
@@ -380,7 +401,7 @@ class Parser {
     let raw = this.until(end, 'group name');
     if (this.js) raw = raw.replace(/\\u(?:\{([0-9a-fA-F]+)\}|([0-9a-fA-F]{4}))/g, (_, a: string, b: string) => String.fromCodePoint(parseInt(a ?? b, 16)));
     const ok = this.js || /^[\p{L}\p{Nl}_][\p{L}\p{N}\p{Mn}\p{Mc}\p{Pc}_]*$/u.test(raw);
-    if (!ok) this.fail(`Bad group name "${raw}"`, at);
+    if (!ok || (this.unit === 'byte' && /[^\x00-\x7f]/.test(raw))) this.fail(`Bad group name "${raw}"`, at);
     if (this.pcre && raw.length > 128) this.fail('Group name is too long', at);
     return raw;
   }
@@ -434,8 +455,8 @@ class Parser {
     if (this.eat(':')) return done(this.inner());
     if (this.eat('=')) return done({ t: 'look', ahead: true, neg: false, body: this.inner() });
     if (this.eat('!')) return done({ t: 'look', ahead: true, neg: true, body: this.inner() });
-    if (this.eat('<=')) return done({ t: 'look', ahead: false, neg: false, body: this.innerBehind() });
-    if (this.eat('<!')) return done({ t: 'look', ahead: false, neg: true, body: this.innerBehind() });
+    if (this.eat('<=')) return done({ t: 'look', ahead: false, neg: false, body: this.innerBehind(), at: start });
+    if (this.eat('<!')) return done({ t: 'look', ahead: false, neg: true, body: this.innerBehind(), at: start });
     if (!this.py && this.eat('<')) return done(this.capture(this.name('>'), start));
     if (this.js) return done(this.scopedFlags(start)!);
     if (this.eat('>')) return done({ t: 'atomic', body: this.inner() });
@@ -491,6 +512,9 @@ class Parser {
       set(off ?? '', false);
     } else {
       if ([...on].some((f) => off?.includes(f))) this.fail('Inline flag turned on and off', start);
+      if (on.includes('a') && on.includes('u')) this.fail('Inline flags a and u are incompatible', start);
+      if (this.py && /[auL]/.test(off ?? '')) this.fail('Inline flags a, u and L cannot be turned off', start);
+      if (this.py && off === '') this.fail('Missing flag after -', start);
       this.pyFlags(on, st, true);
       this.pyFlags(off ?? '', st, false);
     }
@@ -515,7 +539,7 @@ class Parser {
     if (kind) {
       this.pos += m[0].length;
       const body = this.inner();
-      return { node: kind === '>' ? { t: 'atomic', body } : { t: 'look', ahead: !kind.startsWith('<'), neg: kind.endsWith('!'), body }, repeatable: true };
+      return { node: kind === '>' ? { t: 'atomic', body } : { t: 'look', ahead: !kind.startsWith('<'), neg: kind.endsWith('!'), body, at: start }, repeatable: true };
     }
     this.until(')', 'verb');
     return { node: this.cannot('verb', `${this.src.slice(start, this.pos)} is a PCRE2 control verb with no equivalent in Python or JavaScript.`, start), repeatable: false };
@@ -532,7 +556,7 @@ class Parser {
     let ref = this.until(')', 'condition');
     if (this.pcre) ref = ref.replace(/^<(.*)>$|^'(.*)'$/, (_, a: string, b: string) => a ?? b);
     const node = { t: 'cond' as const, n: 0, yes: { t: 'empty' } as Node, no: { t: 'empty' } as Node };
-    if (/^[+-]?\d+$/.test(ref)) {
+    if (this.py ? /^\d+$/.test(ref) : /^[+-]?\d+$/.test(ref)) {
       node.n = /^[+-]/.test(ref) ? this.groupCount + Number(ref) + (ref[0] === '-' ? 1 : 0) : Number(ref);
       if (node.n < 1 || node.n > this.totalGroups) this.fail(`Reference to group ${ref}, which does not exist`, at);
     } else if (this.pcre && /^(R\d*|R&\w+|DEFINE|VERSION.*)$/.test(ref) && !this.names.has(ref)) {
@@ -678,6 +702,7 @@ class Parser {
       }
       const m = /^\\N\{\s*U\+([0-9a-fA-F]+)\s*\}/.exec(this.src.slice(this.pos));
       if (m) {
+        if (this.unit === 'byte') this.fail('\\N{U+...} needs UTF mode', start);
         this.pos += m[0].length;
         return this.codePoint(parseInt(m[1]!, 16), start);
       }
@@ -720,7 +745,9 @@ class Parser {
       if (/^[0-3][0-7][0-7]/.test(ds)) return octal(3);
       if (inClass) {
         if (!isOctal(ds[0])) this.fail(`Bad escape \\${ds[0]}`, start);
-        return octal(3);
+        const v = octal(3);
+        if (v > 0o377) this.fail('Octal escape is larger than \\377', start);
+        return v;
       }
       return null;
     }

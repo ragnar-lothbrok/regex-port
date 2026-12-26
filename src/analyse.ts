@@ -1,37 +1,69 @@
 /** Questions about a pattern tree that the converter needs answered. */
-import { type Node, children, some } from './ast.ts';
+import { type Node, children, some, walk } from './ast.ts';
 
 export type Len = { min: number; max: number };
 
-/** Match length in characters. Backreferences count as anything. */
-export const len = (n: Node): Len => {
+export type LenOptions = {
+  /** Bodies of the capture groups, to give a backreference the length of its group. */
+  groups?: Map<number, Node>;
+  /** Count UTF-8 bytes, as PCRE2 does without UTF mode. */
+  bytes?: boolean;
+  /** PCRE2 calls any unlimited repeat unlimited, even `(?:a+){0}` and `(?:)*`. */
+  pcre?: boolean;
+};
+
+/** Match length in characters. Without `groups`, backreferences count as anything. */
+export const len = (n: Node, o: LenOptions = {}): Len => {
   switch (n.t) {
     case 'char':
+      return o.bytes && n.cp > 127 ? fixed(n.cp < 0x800 ? 2 : n.cp < 0x10000 ? 3 : 4) : fixed(1);
     case 'set':
     case 'dot':
-      return { min: 1, max: 1 };
+      return fixed(1);
     case 'group':
     case 'atomic':
-      return len(n.body);
+      return len(n.body, o);
     case 'quant': {
-      const b = len(n.body);
+      const b = len(n.body, o);
+      if (o.pcre && (b.max === Infinity || n.max === Infinity)) return { min: b.min * n.min, max: Infinity };
       return { min: b.min * n.min, max: b.max === 0 || n.max === 0 ? 0 : b.max * n.max };
     }
-    case 'backref':
-      return { min: 0, max: Infinity };
+    case 'backref': {
+      const body = o.groups?.get(n.n);
+      if (!body) return { min: 0, max: Infinity };
+      const groups = new Map(o.groups);
+      groups.delete(n.n); // a group that refers to itself has no known length
+      return len(body, { ...o, groups });
+    }
     case 'cond':
-      return either([n.yes, n.no]);
+      return either([n.yes, n.no], o);
     case 'alt':
-      return either(n.items);
+      return either(n.items, o);
     case 'seq':
-      return n.items.map(len).reduce((a, b) => ({ min: a.min + b.min, max: a.max + b.max }), { min: 0, max: 0 });
+      return n.items.map((x) => len(x, o)).reduce((a, b) => ({ min: a.min + b.min, max: a.max + b.max }), fixed(0));
     default:
-      return { min: 0, max: 0 };
+      return fixed(0);
   }
 };
-const either = (ns: Node[]): Len => {
-  const ls = ns.map(len);
+const fixed = (n: number): Len => ({ min: n, max: n });
+const either = (ns: Node[], o: LenOptions): Len => {
+  const ls = ns.map((n) => len(n, o));
   return { min: Math.min(...ls.map((l) => l.min)), max: Math.max(...ls.map((l) => l.max)) };
+};
+
+export const groupBodies = (root: Node): Map<number, Node> => {
+  const out = new Map<number, Node>();
+  walk(root, (n) => { if (n.t === 'group') out.set(n.n, n.body); });
+  return out;
+};
+
+/** Why PCRE2 would reject this lookbehind body, or null. Each top-level alternative is judged by itself. */
+export const pcreLookbehindError = (body: Node, groups: Map<number, Node>, bytes: boolean): string | null => {
+  const ls = (body.t === 'alt' ? body.items : [body]).map((x) => len(x, { groups, bytes, pcre: true }));
+  if (ls.some((l) => l.max === Infinity)) return 'PCRE2 does not allow a lookbehind of unlimited length';
+  if (ls.some((l) => l.max > 65535)) return 'PCRE2 does not allow a lookbehind longer than 65535 characters';
+  if (ls.some((l) => l.min !== l.max && l.max > 255)) return 'PCRE2 limits a lookbehind of varying length to 255 characters by default';
+  return null;
 };
 
 export const nullable = (n: Node): boolean => len(n).min === 0;

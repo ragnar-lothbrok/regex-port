@@ -1,5 +1,8 @@
 /** Runs patterns on the real engines and returns matches in one common form. */
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Flavour, Match } from '../src/index.ts';
 
@@ -54,7 +57,11 @@ export const run = (jobs: Job[]): Result[] => {
   });
   if (remote.length) {
     const payload = JSON.stringify(remote.map(({ job: { flavour, ...rest } }) => ({ engine: flavour, ...rest })));
-    const r = spawnSync(python, [script], { input: payload, encoding: 'utf8', maxBuffer: 1 << 30 });
+    const dir = mkdtempSync(join(tmpdir(), 'regex-port-'));
+    const file = join(dir, 'jobs.json');
+    writeFileSync(file, payload);
+    const r = spawnSync(python, [script, file], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 30 });
+    rmSync(dir, { recursive: true });
     if (r.status !== 0) throw new Error(`engines.py failed: ${r.stderr}`);
     (JSON.parse(r.stdout) as Result[]).forEach((res, i) => {
       const { at, job } = remote[i]!;

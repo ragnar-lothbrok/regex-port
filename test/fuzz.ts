@@ -119,7 +119,7 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
       return;
     }
     if (sourceError && !src.notes.some((n) => n.kind === 'cannot')) {
-      if (!/fixed-width|too many|not limited|match limit/.test(sourceError)) failures.push({ kind: 'parser accepted an invalid pattern', ...base, got: sourceError });
+      if (!/match limit/.test(sourceError)) failures.push({ kind: 'parser accepted an invalid pattern', ...base, got: sourceError });
       return;
     }
     if (sourceError) return;

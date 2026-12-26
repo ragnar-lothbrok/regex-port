@@ -1,6 +1,6 @@
 /** Writes a pattern tree in the target flavour. */
 import { type EscMode, type Flavour, type Fold, type Node, type Note, type Parsed, type SetItem, seq, some, walk } from './ast.ts';
-import { alwaysSet, canBacktrack, captures, hasCapture, len, mayPreferEmpty, nullable, textKind } from './analyse.ts';
+import { alwaysSet, canBacktrack, captures, hasCapture, len, mayPreferEmpty, nullable, pcreLookbehindError, textKind } from './analyse.ts';
 import { type Range, MAX_CP, closeOver, complement, escContents, firstDifference, itemMatches, jsPropName, normalise, propRegex, variants } from './charset.ts';
 import { pcreProp } from './props.ts';
 
@@ -262,7 +262,7 @@ class Generator {
     const same = (have: readonly number[]) => have.length === want.length && want.every((c) => have.includes(c));
     if (this.spell && want.length > 1) {
       this.safe('spelled-out-case', 'Only part of this pattern ignores case. Inline modifiers like (?i:...) are new in JavaScript, so both cases were written out instead.');
-      return this.leaf(`[${this.ranges(want.map((c) => [c, c]))}]`, false);
+      return this.leaf(this.cls(this.ranges(want.map((c) => [c, c]))), false);
     }
     const on = variants(cp, this.fold);
     const okOff = same([cp]);
@@ -291,6 +291,9 @@ class Generator {
     else ok = it.k === 'h' || it.k === 'v' || (this.cfg.wide ? m === 'uni' || m === 'pcre' : m === 'ascii');
     return ok ? `\\${letter}` : null;
   }
+
+  /** A positive class. PCRE2 reads [.x.], [=x=] and [:x:] as POSIX syntax, so the first character is escaped. */
+  cls(body: string): string { return `[${this.pcre && /^[.:=]/.test(body) ? '\\' : ''}${body}]`; }
 
   ranges(rs: Range[]): string {
     const n = normalise(rs);
@@ -429,17 +432,15 @@ class Generator {
     for (const it of use.expanded) this.explainEsc(it);
 
     const rawText = use.raw.length ? this.ranges(use.raw) : '';
-    let body = members + use.inline.join('') + inline.join('') + rawText;
-    // PCRE2 reads [.x.] and [:x:] as POSIX syntax.
-    if (this.pcre && !neg && /^[.:=]/.test(body)) body = `\\${body}`;
+    const body = members + use.inline.join('') + inline.join('') + rawText;
     if (use.apart.length === 0) {
       const single = members === '' && rawText === '' && use.inline.length + inline.length === 1 ? (use.inline[0] ?? inline[0]!) : null;
       if (single && /^\\([dDwWsShHvV]|[pP]\{[^}]*\})$/.test(single)) return this.leaf(neg ? flipCase(single) : single, need);
-      return this.leaf(`[${neg ? '^' : ''}${body}]`, need);
+      return this.leaf(neg ? `[^${body}]` : this.cls(body), need);
     }
-    const parts = [...(body ? [`[${body}]`] : []), ...use.apart];
+    const parts = [...(body ? [this.cls(body)] : []), ...use.apart];
     if (!neg) return this.leaf(parts.length === 1 ? parts[0]! : `(?:${parts.join('|')})`, need);
-    if (parts.length === 1 && parts[0]!.startsWith('[^')) return this.leaf(`[${parts[0]!.slice(2)}`, need);
+    if (parts.length === 1 && parts[0]!.startsWith('[^')) return this.leaf(this.cls(parts[0]!.slice(2, -1)), need);
     return this.leaf(`(?:(?!${parts.join('|')})[\\s\\S])`, need);
   }
 
@@ -666,10 +667,19 @@ class Generator {
     const make = (b: Out): Out => ({ text: `${open}${b.text})`, prec: 'atom', need: b.need });
     if (this.js) return make(this.gen(body, false, set));
 
-    const { min, max } = len(body);
+    const groups = this.bodies;
+    if (this.pcre) {
+      const problem = pcreLookbehindError(body, groups, false);
+      if (problem) {
+        this.note('cannot', 'lookbehind-width', `${problem}.`);
+        return this.leaf('');
+      }
+    }
+    const width = (x: Node) => len(x, { groups });
+    const { min, max } = width(body);
     if (min === max) return make(this.gen(body, false, set));
     const parts = splitAlternatives(body);
-    const fixed = parts.every((p) => len(p).min === len(p).max);
+    const fixed = parts.every((p) => width(p).min === width(p).max);
     if (this.py) {
       if (!fixed || hasCapture(body)) {
         this.note('cannot', 'lookbehind-width', 'Python needs every lookbehind to have a fixed length, and this one can vary. The third-party "regex" module allows it.');
@@ -679,10 +689,6 @@ class Generator {
       const { outs, need } = this.agree(parts.map((p) => make(this.gen(p, false, set))), n.neg);
       if (n.neg) return { text: outs.map((o) => o.text).join(''), prec: 'seq', need };
       return { text: outs.map((o) => o.text).join('|'), prec: 'alt', need };
-    }
-    if (max > 255) {
-      this.note('cannot', 'lookbehind-width', max === Infinity ? 'PCRE2 does not allow a lookbehind of unlimited length.' : 'PCRE2 limits a variable lookbehind to 255 characters by default.');
-      return this.leaf('');
     }
     if (!fixed || body.t !== 'alt') this.safe('needs-version', 'A lookbehind whose length varies needs PCRE2 10.43 or newer.');
     return make(this.gen(body, false, set));

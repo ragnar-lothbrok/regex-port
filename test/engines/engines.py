@@ -1,6 +1,6 @@
 """Runs patterns on Python's re module or on PCRE2 (through ctypes).
 
-Reads one JSON array of jobs on stdin and writes one JSON array of results.
+Reads one JSON array of jobs from the file given as argument and writes one JSON array of results.
 Job:    {"engine": "python"|"pcre2", "pattern": str, "flags": str, "input": str, "replacement"?: str}
 Result: {"matches": [[[start, end] | null, ...groups], ...]} | {"output": str} | {"error": str}
 Offsets are code point offsets into the input.
@@ -42,7 +42,7 @@ def python_matches(job):
         flags |= PY_FLAGS[f]
     try:
         rx = re.compile(job["pattern"], flags)
-    except (re.error, OverflowError, RecursionError) as e:
+    except (re.error, ValueError, OverflowError, RecursionError, Warning) as e:
         return {"error": str(e)}
     if "replacement" in job:
         try:
@@ -176,6 +176,7 @@ if __name__ == "__main__":
         print(json.dumps({"python": sys.version.split()[0], "pythonUnicode": unicodedata.unidata_version,
                           "pcre2": pcre_config(11), "pcre2Unicode": pcre_config(10)}))
     else:
-        jobs = json.loads(sys.stdin.buffer.read().decode("utf-8", "surrogatepass"))
+        with open(sys.argv[1], "rb") as f:
+            jobs = json.loads(f.read().decode("utf-8", "surrogatepass"))
         res = [run_python(j) if j["engine"] == "python" else run_pcre(j) for j in jobs]
         sys.stdout.write(json.dumps(res))
