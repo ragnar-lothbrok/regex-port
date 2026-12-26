@@ -131,7 +131,7 @@ test('replacement strings give the same output', () => {
         blocked.push(`${c.from}>${to} ${c.replacement}`);
         continue;
       }
-      if (to === 'pcre2' && /\$[`']/.test(r.replacement) && Number(versions().pcre2!.split(/[. ]/)[1]) < 45) continue; // newer syntax
+      if (/\$[`'&]/.test(c.from === 'pcre2' ? c.replacement : to === 'pcre2' ? r.replacement : '') && Number(versions().pcre2!.split(/[. ]/)[1]) < 45) continue; // newer syntax
       jobs.push({ flavour: c.from, ...c }, { flavour: to, pattern: r.pattern, flags: r.flags, input: c.input, replacement: r.replacement });
       labels.push(`${c.from}>${to} ${c.replacement} => ${r.replacement}`);
     }
