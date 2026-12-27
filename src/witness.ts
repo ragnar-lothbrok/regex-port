@@ -11,7 +11,7 @@ export const random = (seed: number): (() => number) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-const POOL = [...'ab1_- .,xXkK\n\r\té٣ßſ\u212Aİı😀\u0301\u2028\u00a0\ufeff\u0085\u001c'].map((c) => c.codePointAt(0)!);
+const POOL = [...'ab1_- .,xXkK\n\r\té٣ßſ\u212Aİı😀\u{1D400}\u0301\u2028\u00a0\ufeff\u0085\u001c'].map((c) => c.codePointAt(0)!);
 
 /** A string that is likely to match, or nearly match, the pattern. */
 export const sample = (root: Node, rnd: () => number): string => {

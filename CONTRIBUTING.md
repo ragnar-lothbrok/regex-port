@@ -39,12 +39,15 @@ npm test
 | `npm test` | Type check, then every suite below | Node, Python, PCRE2 |
 | `npm run typecheck` | The TypeScript compiler, without writing files | Node |
 | `node --test test/convert.test.ts` | Fixed conversions and their notes | Node |
+| `node --test test/features.test.ts` | Batch mode, the marks under notes, and fixed Java output | Node |
 | `node --test test/docs.test.ts` | The pages under `docs/` against the code | Node |
-| `node --test test/syntax.test.ts` | Valid and invalid patterns against the engines; every converted pattern must compile | Node, Python, PCRE2 |
-| `node --test test/engines.test.ts` | The corpus and random patterns on the real engines, before and after conversion | Node, Python, PCRE2 |
-| `npm run fuzz -- 3000 7` | 3,000 random patterns per flavour with seed 7. Use other seeds too | Node, Python, PCRE2 |
+| `node --test test/syntax.test.ts` | Valid and invalid patterns against the engines; every converted pattern must compile | Node, Python, PCRE2; a JDK if present |
+| `node --test test/engines.test.ts` | The corpus and random patterns on the real engines, before and after conversion | Node, Python, PCRE2; a JDK if present |
+| `npm run fuzz -- 3000 7` | 3,000 random patterns per flavour with seed 7. Use other seeds too | Node, Python, PCRE2; a JDK if present |
 
 To run against another engine version, set `PYTHON` to the Python to use and `PCRE2_LIB` to the path of a `libpcre2-8` library file. The automated checks run Python 3.11 with PCRE2 10.43 and Python 3.14 with PCRE2 10.50, and a change has to pass on both.
+
+Java output is checked only when a JDK (11 or newer) is found: `javac` and `java` on the path, or under `JAVA_HOME`. Without one, the Java checks are skipped and the first test of `test/engines.test.ts` says so. If you change anything that Java output depends on, run the suites and a few fuzz seeds with a JDK, and with an older one too if you can (`JAVA_HOME=/path/to/jdk-11 npm test`): Java 11 and 17 differ from 21 in places.
 
 There is no automated browser test. If you change `web/`, open the page at desktop and phone width, try the example buttons, and check that the browser console stays empty.
 
@@ -54,7 +57,7 @@ There is no automated browser test. If you change `web/`, open the page at deskt
 - `src/generate.ts` writes the tree in the target flavour and collects the notes.
 - `src/simulate.ts` is a small matcher that follows each engine's rules. `src/witness.ts` uses it to find an input on which two patterns differ.
 - `src/index.ts` is the library, `src/cli.ts` the command line tool and `web/` the page.
-- `test/corpus.ts` holds the patterns with the inputs to try. `test/syntax.txt` holds valid and invalid patterns, one per line. `test/engines/engines.py` runs Python and PCRE2.
+- `test/corpus.ts` holds the patterns with the inputs to try. `test/syntax.txt` holds valid and invalid patterns, one per line. `test/engines/engines.py` runs Python and PCRE2, and `test/engines/JavaEngine.java` runs Java. `test/features.test.ts` holds fixed cases for batch mode, note marks and Java output.
 
 ## Conventions
 

@@ -1,9 +1,9 @@
 /** Everything that could run for a long time happens here, so the page can stop it. */
 import { checkBacktracking } from '../src/backtracking.ts';
-import { type Flavour, type Match, RegexSyntaxError, StepLimit, convert, parse, simulate } from '../src/index.ts';
+import { type Flavour, type Match, RegexSyntaxError, StepLimit, type Target, convert, parse, simulate } from '../src/index.ts';
 
 export type Request =
-  | { kind: 'convert'; pattern: string; flags: string; from: Flavour; to: Flavour; replacement?: string }
+  | { kind: 'convert'; pattern: string; flags: string; from: Flavour; to: Target; replacement?: string }
   | { kind: 'match'; pattern: string; flags: string; flavour: Flavour; text: string }
   | { kind: 'check'; pattern: string; flags: string; from: Flavour };
 

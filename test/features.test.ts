@@ -1,0 +1,215 @@
+/** Batch mode, the places notes point at, and Java output. No other engine is needed to run these. */
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { type Flavour, convert, underline } from '../src/index.ts';
+
+const root = new URL('../', import.meta.url);
+const cli = (args: string[], input?: string) => spawnSync(process.execPath, ['src/cli.ts', ...args], { cwd: root, encoding: 'utf8', ...(input === undefined ? {} : { input }) });
+const dir = mkdtempSync(join(tmpdir(), 'regex-port-test-'));
+after(() => rmSync(dir, { recursive: true }));
+const file = (name: string, text: string) => {
+  writeFileSync(join(dir, name), text);
+  return join(dir, name);
+};
+
+// --- where a note applies ---
+
+const marked = (pattern: string, from: Flavour, to: Flavour | 'java', flags = '') => {
+  const r = convert(pattern, { from, to, flags });
+  return Object.fromEntries(r.notes.map((n) => [n.code, n.spans?.map(([a, b]) => pattern.slice(a, b)) ?? null]));
+};
+
+test('notes say which part of the source pattern they are about', () => {
+  assert.deepEqual(marked('^(\\w+)\\s\\d+$', 'python', 'js'), { word: ['\\w'], space: ['\\s'], 'dollar-newline': ['$'] });
+  // Every place is listed, in reading order, and a piece inside another marked piece is left out.
+  assert.deepEqual(marked('\\w-\\b-[\\w.]', 'python', 'js'), { word: ['\\w', '\\b', '[\\w.]'] });
+  assert.deepEqual(marked('a(?<=b+)c', 'js', 'python', 'u'), { 'lookbehind-width': ['(?<=b+)'] });
+  assert.deepEqual(marked('x(?>a+|b)y', 'pcre2', 'js', 'u')['extra-groups'], null, 'a note about the whole pattern has no place');
+});
+
+test('notes made while reading the pattern have a place too', () => {
+  assert.deepEqual(marked('ab(?|c|d)e', 'pcre2', 'js', 'u'), { 'branch-reset': ['(?|c|d)'] });
+  assert.deepEqual(marked('a(?R)?b', 'pcre2', 'python', 'u'), { recursion: ['(?R)?'] });
+  assert.deepEqual(marked('é+', 'pcre2', 'js')['split-char'], ['é+']);
+});
+
+test('a pattern that needs no notes has none, and the same flavour gives no spans', () => {
+  assert.deepEqual(convert('abc', { from: 'js', to: 'python', flags: 'u' }).notes, []);
+  assert.deepEqual(convert('\\w$', { from: 'python', to: 'python' }).notes, []);
+});
+
+test('underline puts marks under the right characters', () => {
+  assert.deepEqual(underline('^(\\w+)\\s\\d+$', [[2, 4], [11, 12]]), ['^(\\w+)\\s\\d+$', '  ^^       ^']);
+  // One mark for a character that takes two string positions.
+  assert.deepEqual(underline('😀.x', [[2, 3]]), ['😀.x', ' ^']);
+  assert.deepEqual(underline('a\nb', [[0, 1]]), ['In the pattern: "a" at position 0']);
+  const long = 'a'.repeat(120) + '$';
+  assert.deepEqual(underline(long, [[120, 121]]), ['In the pattern: "$" at position 120']);
+});
+
+test('the command line shows the marks under each note', () => {
+  const r = cli(['-f', 'python', '-t', 'js', '--no-check', 'cat$']);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /REWRITTEN SAFELY .*\n {2}cat\$\n {5}\^\n?$/);
+  const j = JSON.parse(cli(['-f', 'python', '-t', 'js', '--no-check', '--json', 'cat$']).stdout) as { notes: { spans?: number[][] }[] };
+  assert.deepEqual(j.notes[0]!.spans, [[3, 4]]);
+});
+
+// --- batch mode ---
+
+const lines = ['^\\d+$', '', '(")?\\w+\\1', '(?(1)a|b)(x)', '(a', '/k/i'].join('\n') + '\n';
+
+test('batch: one row for each pattern, the exit code of the worst one, and bad lines do not stop the run', () => {
+  const r = cli(['-f', 'python', '-t', 'js', '--no-check', '--batch', file('p.txt', lines)]);
+  assert.equal(r.status, 3);
+  const rows = r.stdout.split('\n').filter((l) => /^\d+ {2}/.test(l)).map((l) => l.split(/\s{2,}/));
+  assert.deepEqual(rows.map((x) => [x[0], x[1]]), [['1', 'converted'], ['3', 'differs'], ['4', 'cannot'], ['5', 'invalid'], ['6', 'converted']]);
+  assert.equal(rows[0]![2], '/^\\p{Nd}+(?=\\n?$)/u');
+  assert.equal(rows[2]![2], 'conditional');
+  assert.match(rows[3]![2]!, /Missing closing parenthesis/);
+  assert.equal(rows[4]![2], '/\\/k\\/i/u', 'Python has no /pattern/flags form, so the slashes are part of the pattern');
+  assert.match(r.stdout, /differs: unset-backreference/);
+  assert.match(r.stdout, /\n5 patterns: 2 converted, 1 converted but behaves differently somewhere, 1 cannot be converted, 1 invalid\.\n/);
+});
+
+test('batch: exit code follows the worst row', () => {
+  const run = (text: string) => cli(['-f', 'python', '-t', 'js', '--no-check', '-b', file('q.txt', text)]).status;
+  assert.equal(run('abc\n\\d\n'), 0);
+  assert.equal(run('abc\n(a)?\\1b\n'), 1);
+  assert.equal(run('(a)?\\1b\n(?(1)a|b)(x)\nabc\n'), 2);
+  assert.equal(run(''), 0);
+});
+
+test('batch: /pattern/flags lines, --flags for every line, and standard input', () => {
+  const js = cli(['-f', 'js', '-t', 'python', '--no-check', '-b', file('j.txt', '/^cat$/u\n/K/iu\n')]);
+  assert.match(js.stdout, /1 +converted +re\.compile\(r"\^cat\\Z"\)/);
+  assert.match(js.stdout, /2 +converted +re\.compile\(r"K", re\.IGNORECASE\)/);
+  const flagged = cli(['-f', 'js', '-t', 'python', '--no-check', '-F', 'u', '-b', '-'], '^cat$\n');
+  assert.match(flagged.stdout, /1 +converted +re\.compile\(r"\^cat\\Z"\)/);
+  assert.equal(flagged.status, 0);
+});
+
+test('batch: a JSON file can name patterns and give flags and replacements', () => {
+  const items = ['^\\w+$', { pattern: '(\\d+)-(\\d+)', replacement: '\\2-\\1', name: 'swap' }, { pattern: 'k', flags: 'i', name: 'kelvin' }, { pattern: '(', name: 'broken' }];
+  const path = file('p.json', JSON.stringify(items));
+  const text = cli(['-f', 'python', '-t', 'js', '--no-check', '-b', path]);
+  assert.match(text.stdout, /^name +result +JavaScript\n1 +converted/);
+  assert.match(text.stdout, /swap +converted +\/\(\\p\{Nd\}\+\)-\(\\p\{Nd\}\+\)\/u\n +replacement: \$2-\$1\n/);
+  assert.match(text.stdout, /kelvin +converted +\/k\/iu\n/);
+  const r = cli(['-f', 'python', '-t', 'js', '--no-check', '-b', path, '--json']);
+  assert.equal(r.status, 3);
+  const out = JSON.parse(r.stdout) as { from: string; to: string; summary: Record<string, number>; results: Record<string, unknown>[] };
+  assert.deepEqual([out.from, out.to], ['python', 'js']);
+  assert.deepEqual(out.summary, { total: 4, converted: 3, differs: 0, cannot: 0, invalid: 1, slow: 0 });
+  assert.deepEqual(out.results.map((x) => [x.name, x.status]), [[undefined, 'converted'], ['swap', 'converted'], ['kelvin', 'converted'], ['broken', 'invalid']]);
+  assert.equal(out.results[1]!.replacement, '$2-$1');
+  assert.deepEqual(out.results[2]!.source, { pattern: 'k', flags: 'i' });
+  assert.deepEqual(out.results[1]!.source, { pattern: '(\\d+)-(\\d+)', flags: '', replacement: '\\2-\\1' });
+  assert.equal(out.results[2]!.flags, 'iu');
+  assert.match(out.results[3]!.error as string, /parenthesis/);
+  assert.equal(out.results[3]!.code, undefined);
+});
+
+test('batch: slow patterns are counted unless the check is switched off', () => {
+  const path = file('s.txt', '^(a+)+$\nabc\n');
+  const on = cli(['-f', 'js', '-t', 'python', '-F', 'u', '-b', path]);
+  assert.match(on.stdout, /warning: can be very slow on some inputs/);
+  assert.match(on.stdout, /2 patterns: .* 1 can be very slow on some inputs\./);
+  assert.doesNotMatch(cli(['-f', 'js', '-t', 'python', '-F', 'u', '--no-check', '-b', path]).stdout, /slow/);
+});
+
+test('batch: wrong use is refused with exit code 3', () => {
+  const path = file('ok.txt', 'a\n');
+  const refused = (args: string[], message: RegExp) => {
+    const r = cli(['-f', 'python', '-t', 'js', ...args]);
+    assert.equal(r.status, 3, args.join(' '));
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, message);
+  };
+  refused(['-b', path, 'a'], /do not give a pattern as well/);
+  refused(['-b', path, '--text', 'x'], /cannot be used with --batch/);
+  refused(['-b', path, '--replace', 'x'], /cannot be used with --batch/);
+  refused(['-b', join(dir, 'missing.txt')], /cannot read/);
+  refused(['-b', file('bad.json', '{"pattern": "a"}')], /must hold a JSON list/);
+  refused(['-b', file('bad2.json', '[{"flags": "i"}]')], /item 1 must be a string or an object/);
+  refused(['-b', file('bad3.json', '[')], /is not valid JSON/);
+});
+
+// --- Java ---
+
+const java: [from: Flavour, pattern: string, flags: string, code: string | null, ...codes: string[]][] = [
+  ['python', '^\\w+$', '', 'Pattern.compile("^[\\\\p{L}\\\\p{N}_]+$", Pattern.UNIX_LINES)', 'word', 'unix-lines'],
+  ['js', '^\\w+$', 'u', 'Pattern.compile("^\\\\w+\\\\z")', 'dollar-newline'],
+  ['python', '^a.c$', 'm', 'Pattern.compile("^a.c$", Pattern.MULTILINE | Pattern.UNIX_LINES)', 'unix-lines'],
+  ['js', 'a.c', 'u', 'Pattern.compile("a[^\\\\n\\\\r\\\\x{2028}\\\\x{2029}]c")', 'dot-newline'],
+  ['js', '.', 'su', 'Pattern.compile(".\\uD800\\uDC00{0}", Pattern.DOTALL)', 'astral-marker'],
+  ['python', '\\bcat\\b', 'a', 'Pattern.compile("(?<!\\\\w)cat(?!\\\\w)")', 'word-boundary'],
+  ['python', '\\s\\b', 'a', 'Pattern.compile("\\\\s(?:(?<=\\\\w)(?!\\\\w)|(?<!\\\\w)(?=\\\\w))")', 'word-boundary'],
+  ['python', 'k', 'i', 'Pattern.compile("[Kk\u212A]")', 'spelled-out-case'],
+  ['js', 'cat', 'iu', 'Pattern.compile("cat", Pattern.CASE_INSENSITIVE)'],
+  ['js', '(?<first_name>\\w+) \\k<first_name>', 'u', 'Pattern.compile("(?<firstname>\\\\w+) \\\\k<firstname>")', 'renamed-group'],
+  ['pcre2', '(?:a|ab)*+c', 'u', 'Pattern.compile("(?>(?:a|ab)*)c")'],
+  ['python', '"a\\\\b"', '', 'Pattern.compile("\\"a\\\\\\\\b\\"")'],
+  ['js', '[&\\[\\]^-]', 'u', 'Pattern.compile("[\\\\&\\\\[\\\\]\\\\^\\\\-]")'],
+  ['js', '\\p{Script=Greek}\\p{Lu}', 'u', 'Pattern.compile("\\\\p{IsGreek}\\\\p{Lu}")'],
+  ['js', '\\p{Emoji}', 'u', 'Pattern.compile("\\\\p{IsEmoji}")', 'needs-version'],
+  ['python', '(?<=^.)x', 's', 'Pattern.compile("(?<=^.)x\\uD800\\uDC00{0}", Pattern.DOTALL)', 'astral-marker'],
+  // Differences that Java cannot avoid are announced.
+  ['pcre2', '(?=(b))c|K', 'u', 'Pattern.compile("(?=(b))c|K")', 'stale-groups'],
+  ['pcre2', '(?:(a)b)+', 'u', 'Pattern.compile("(?:(a)b)+")', 'stale-groups'],
+  ['python', '(?:a|^){2}b', '', 'Pattern.compile("(?:a|^){2}b")', 'empty-loops'],
+  ['python', 'a*', '', 'Pattern.compile("a*")', 'empty-in-pair'],
+  ['js', '(a)?\\1b', 'u', 'Pattern.compile("(a)?\\\\1b")', 'unset-backreference'],
+  ['js', 'a', 'uy', 'Pattern.compile("a")', 'sticky'],
+  ['python', '(k)\\1', 'i', 'Pattern.compile("(?-i:([Kk\u212A]))\\\\1", Pattern.CASE_INSENSITIVE)', 'case-folding', 'spelled-out-case', 'case-backreference'],
+  // What Java cannot express is refused.
+  ['pcre2', '(a)?(?(1)b|c)', 'u', null, 'conditional'],
+  ['js', '(?<=a+)b', 'u', null, 'lookbehind-width'],
+  ['python', '(a)(?<=\\1)b', '', null, 'lookbehind-width'],
+  ['js', '(?<=(?:a+){0})c', 'u', null, 'lookbehind-width'],
+  ['js', '(?<=a{1,3})c', 'u', 'Pattern.compile("(?<=a{1,3})c")'],
+  ['pcre2', '\\p{scx=Greek}', 'u', null, 'property'],
+  ['js', '\\p{ID_Start}', 'u', null, 'property'],
+];
+
+for (const [from, pattern, flags, code, ...codes] of java)
+  test(`${from} /${pattern}/${flags} to java`, () => {
+    const r = convert(pattern, { from, to: 'java', flags });
+    assert.equal(r.code, code);
+    assert.deepEqual(r.notes.map((n) => n.code), codes);
+    assert.equal(r.pattern === null, r.notes.some((n) => n.kind === 'cannot'));
+    assert.equal(r.witness, null, 'Java is not simulated, so no whole-pattern example is searched for');
+    for (const n of r.notes) if (n.kind === 'differs' && n.code !== 'renamed-group') assert.ok(n.example, `${n.code} has no example`);
+  });
+
+test('java: the marker is the raw character in the pattern and an escape in the code', () => {
+  const r = convert('.', { from: 'js', to: 'java', flags: 'su' });
+  assert.equal(r.pattern, '.\u{10000}{0}');
+  assert.ok(r.code!.includes('\\uD800\\uDC00{0}') && !r.code!.includes('\u{10000}'));
+});
+
+test('java: replacement strings', () => {
+  const r = convert('(\\d+)-(\\w+)', { from: 'python', to: 'java', replacement: '\\2 $ \\\\ \\g<1>0' });
+  assert.equal(r.replacement, '$2 \\$ \\\\ $1\\0');
+  const before = convert('a', { from: 'js', to: 'java', flags: 'u', replacement: '[$`]' });
+  assert.deepEqual([before.replacement, before.notes.map((n) => n.code)], [null, ['replacement']]);
+});
+
+test('java: can be written but not read, and is not simulated', () => {
+  const from = cli(['-f', 'java', '-t', 'js', 'a']);
+  assert.equal(from.status, 3);
+  assert.match(from.stderr, /Java patterns cannot be read yet/);
+  const text = cli(['-f', 'js', '-t', 'java', '--no-check', 'a+', '--text', 'caat']);
+  assert.equal(text.status, 0);
+  assert.match(text.stdout, /^Pattern\.compile\("a\+"\)\n/);
+  assert.match(text.stdout, /JavaScript matches \(simulated\): "aa"@1\nJava matches are not simulated\./);
+  const json = JSON.parse(cli(['-f', 'js', '-t', 'java', '--no-check', '--json', 'a+', '--text', 'caat']).stdout) as { to: string; matches: { source: unknown; target: unknown } };
+  assert.deepEqual([json.to, json.matches.target], ['java', null]);
+  const batch = cli(['-f', 'python', '-t', 'java', '--no-check', '-b', '-'], '\\bcat\\b\n(?(1)a|b)(x)\n');
+  assert.match(batch.stdout, /^line +result +Java\n1 +converted +Pattern\.compile\(/);
+  assert.equal(batch.status, 2);
+});

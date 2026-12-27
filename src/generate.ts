@@ -1,11 +1,11 @@
 /** Writes a pattern tree in the target flavour. */
-import { type EscMode, type Flavour, type Fold, type Node, type Note, type Parsed, type SetItem, seq, some, walk } from './ast.ts';
+import { type EscMode, type Fold, type Node, type Note, type Parsed, type SetItem, type Span, type Target, children, seq, some, walk } from './ast.ts';
 import { alwaysSet, canBacktrack, captures, hasCapture, len, mayPreferEmpty, nullable, pcreLookbehindError, textKind } from './analyse.ts';
 import { type Range, MAX_CP, closeOver, complement, escContents, firstDifference, itemMatches, jsPropName, normalise, propRegex, variants } from './charset.ts';
-import { pcreProp } from './props.ts';
+import { javaProp, pcreProp } from './props.ts';
 
 /** A choice of target flags to try. `wide` is JS u, Python Unicode mode, or PCRE2 UTF+UCP. */
-type Config = { target: Flavour; wide: boolean };
+type Config = { target: Target; wide: boolean };
 
 /** Whether the i flag has to be on or off for this piece, or null when it makes no difference. */
 type Need = boolean | null;
@@ -29,26 +29,26 @@ export type Generated = {
 /** Thrown when a flag choice cannot express the pattern at all. */
 class WrongConfig extends Error {}
 
-const NAMES: Record<Flavour, string> = { js: 'JavaScript', python: 'Python', pcre2: 'PCRE2' };
-export const flavourName = (f: Flavour): string => NAMES[f];
+const NAMES: Record<Target, string> = { js: 'JavaScript', python: 'Python', pcre2: 'PCRE2', java: 'Java' };
+export const flavourName = (f: Target): string => NAMES[f];
 
 const ch = (cp: number) => String.fromCodePoint(cp);
 const show = (cp: number) => (/[\p{L}\p{N}\p{P}\p{S}]/u.test(ch(cp)) ? `"${ch(cp)}" (U+${cp.toString(16).toUpperCase().padStart(4, '0')})` : `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`);
 
-export const literal = (cp: number, target: Flavour, inClass: boolean): string => {
+export const literal = (cp: number, target: Target, inClass: boolean): string => {
   const c = ch(cp);
   if (cp === 10) return '\\n';
   if (cp === 13) return '\\r';
   if (cp === 9) return '\\t';
   if (cp === 12) return '\\f';
   if (cp >= 0x20 && cp < 0x7f) {
-    if (inClass) return '\\]^-['.includes(c) || (target === 'js' && c === '/') || (target === 'python' && '&~|'.includes(c)) ? `\\${c}` : c;
+    if (inClass) return '\\]^-['.includes(c) || (target === 'js' && c === '/') || (target === 'python' && '&~|'.includes(c)) || (target === 'java' && c === '&') ? `\\${c}` : c;
     return '\\^$.*+?()[]{}|'.includes(c) || (target === 'js' && c === '/') ? `\\${c}` : c;
   }
   if (cp < 0x80) return `\\x${cp.toString(16).toUpperCase().padStart(2, '0')}`;
   if (/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c)) return c;
   const hex = cp.toString(16).toUpperCase();
-  if (target === 'pcre2') return `\\x{${hex}}`;
+  if (target === 'pcre2' || target === 'java') return `\\x{${hex}}`;
   if (cp <= 0xffff) return `\\u${hex.padStart(4, '0')}`;
   return target === 'js' ? `\\u{${hex}}` : `\\U${hex.padStart(8, '0')}`;
 };
@@ -58,7 +58,7 @@ const WORD_TEXT = 'A-Za-z0-9_';
 class Generator {
   parsed: Parsed;
   cfg: Config;
-  target: Flavour;
+  target: Target;
   base = false;
   notes = new Map<string, Draft>();
   groupMap: number[] = [0];
@@ -82,6 +82,7 @@ class Generator {
       if (n.t === 'group') this.bodies.set(n.n, n.body);
     });
     if (cfg.target === 'js') this.usesMultiline = false;
+    if (cfg.target === 'java' && !cfg.wide) throw new WrongConfig(); // Java is written one way only
     if (cfg.target === 'python' && !cfg.wide && some(parsed.node, (n) => (n.t === 'set' && n.items.some((x) => x.t === 'esc' && 'dw'.includes(x.k) && x.mode !== 'ascii')) || (n.t === 'wordb' && n.mode !== 'ascii'))) throw new WrongConfig();
     if (cfg.target === 'js' && !cfg.wide && (this.dots.size || nullable(parsed.node))) throw new WrongConfig();
   }
@@ -89,15 +90,27 @@ class Generator {
   get js() { return this.target === 'js'; }
   get py() { return this.target === 'python'; }
   get pcre() { return this.target === 'pcre2'; }
+  get java() { return this.target === 'java'; }
+  /** After an empty match these engines move on one step; Python and PCRE2 first look for a longer match at the same place. */
+  get steps() { return this.js || this.java; }
   get src() { return this.parsed.flavour; }
   get fold(): Fold {
     if (this.js) return this.cfg.wide ? 'uni' : 'js';
     if (this.py) return this.cfg.wide ? 'py' : 'ascii';
-    return 'uni';
+    // Java folds only ASCII letters unless UNICODE_CASE is set, and that flag follows rules of its own.
+    return this.java ? 'ascii' : 'uni';
   }
 
+  /** The piece of the source pattern being written right now. */
+  where: Span | undefined;
+
   note(kind: Note['kind'], code: string, message: string, ask?: ExampleRequest): void {
-    if (!this.notes.has(code)) this.notes.set(code, { kind, code, message, ...(ask ? { ask } : {}) });
+    let d = this.notes.get(code);
+    if (!d) this.notes.set(code, (d = { kind, code, message, ...(ask ? { ask } : {}) }));
+    const w = this.where;
+    if (!w) return;
+    d.spans ??= [];
+    if (d.spans.length < 50 && !d.spans.some((s) => s[0] === w[0] && s[1] === w[1])) d.spans.push(w);
   }
   safe(code: string, message: string): void { this.note('safe', code, message); }
 
@@ -116,6 +129,8 @@ class Generator {
     this.outGroups = 0;
     this.helperAt = [];
     this.usesModifiers = false;
+    this.names = new Map(); // so that a renamed group is reported in this pass too
+    this.astralBehind = false;
     const top = this.gen(this.parsed.node, false, new Set());
     let text = this.settle(top).text;
 
@@ -141,6 +156,15 @@ class Generator {
       if (this.parsed.sticky) flags += 'y';
     } else if (this.py) {
       if (!this.cfg.wide) flags += 'a';
+    } else if (this.java) {
+      if (some(this.parsed.node, (n) => (n.t === 'dot' && n.excl === 'lf') || (n.t === 'assert' && ['eosnl', 'bolLf', 'bolPcre', 'eolLf'].includes(n.k)))) {
+        flags += 'd';
+        this.safe('unix-lines', 'Java treats \\r, U+0085, U+2028 and U+2029 as line ends too. This pattern uses only \\n, which is what the UNIX_LINES flag (d) asks for.');
+      }
+      if (this.astralBehind || startsWithDot(this.parsed.node).dot) {
+        this.safe('astral-marker', 'Java reads text in UTF-16 units unless the pattern itself contains a character outside the Basic Multilingual Plane. Without one, "." can match half of an emoji and a lookbehind can miscount. The character U+10000 followed by {0} matches nothing and was added at the end to make Java work in whole characters. In the Java string it is written as \\uD800\\uDC00{0}.');
+        text = `${top.prec === 'alt' ? `(?:${text})` : text}\u{10000}{0}`;
+      }
     } else {
       if (this.cfg.wide) flags += 'u';
       else text = `(*UTF)${text}`;
@@ -150,9 +174,10 @@ class Generator {
       }
       if (this.parsed.sticky) flags += 'A';
     }
-    return { pattern: text, flags, notes: [...this.notes.values()], groups: this.groupMap, names: this.names, sticky: this.parsed.sticky, wide: this.cfg.wide };
+    return { pattern: text, flags, notes: [...this.notes.values()].map((d) => (d.spans ? { ...d, spans: tidy(d.spans) } : d)), groups: this.groupMap, names: this.names, sticky: this.parsed.sticky, wide: this.cfg.wide };
   }
 
+  astralBehind = false;
   count: ((n: boolean) => void) | null = null;
   spell = false;
 
@@ -209,6 +234,16 @@ class Generator {
    * @param set groups that have certainly matched by now
    */
   gen(n: Node, follow: boolean, set: Set<number>): Out {
+    const outer = this.where;
+    if (n.span) this.where = n.span;
+    try {
+      return this.write(n, follow, set);
+    } finally {
+      this.where = outer;
+    }
+  }
+
+  write(n: Node, follow: boolean, set: Set<number>): Out {
     switch (n.t) {
       case 'empty': return this.leaf('', null, 'seq');
       case 'never':
@@ -232,7 +267,9 @@ class Generator {
       case 'seq': {
         const seen = new Set(set);
         const raw = n.items.map((x, i) => {
+          if (x.t === 'wordb') this.beside = { before: n.items[i - 1], after: n.items[i + 1] };
           const o = this.gen(x, follow || n.items.slice(i + 1).some((y) => len(y).min > 0), seen);
+          this.beside = null;
           for (const g of alwaysSet(x)) seen.add(g);
           return o;
         });
@@ -268,6 +305,10 @@ class Generator {
     const okOff = same([cp]);
     const okOn = same(on);
     if (okOff || okOn) return this.leaf(text, okOff && okOn ? null : okOn);
+    if (this.java) {
+      this.safe('spelled-out-case', 'Java ignores case for ASCII letters only unless UNICODE_CASE is set, and that flag follows different rules. The letters that count as the same here were written out.');
+      return this.leaf(this.cls(this.ranges(want.map((c) => [c, c]))), false);
+    }
     this.srcFold = i;
     const diff = [...on, ...want].find((c) => on.includes(c) !== want.includes(c))!;
     this.foldNote(diff, cp);
@@ -288,6 +329,7 @@ class Generator {
       } else if (it.k === 'w') ok = this.cfg.wide && iOn ? m === 'jsiu' : m === 'ascii';
       else ok = it.k === 's' && m === 'js';
     } else if (this.py) ok = 'dws'.includes(it.k) && (this.cfg.wide ? m === 'uni' || m === 'py' : m === 'ascii');
+    else if (this.java) ok = it.k === 'h' || it.k === 'v' || m === 'ascii';
     else ok = it.k === 'h' || it.k === 'v' || (this.cfg.wide ? m === 'uni' || m === 'pcre' : m === 'ascii');
     return ok ? `\\${letter}` : null;
   }
@@ -355,6 +397,12 @@ class Generator {
         if (!propRegex(it.prop)) this.note('cannot', 'property', `This JavaScript engine does not know \\p{${jsPropName(it.prop)}}.`);
         fixed.push(it);
         inline.push(prop(jsPropName(it.prop), it.neg));
+      } else if (this.java) {
+        const name = javaProp(it.prop);
+        if (name === null) this.note('cannot', 'property', `Java has no property named ${jsPropName(it.prop)}.`);
+        else if (/Emoji|Pictographic/.test(name)) this.safe('needs-version', `\\p{${name}} needs Java 21 or newer.`);
+        fixed.push(it);
+        inline.push(prop(name ?? 'L', it.neg));
       } else {
         const name = pcreProp(it.prop);
         if (name === null) this.note('cannot', 'property', `PCRE2 has no property named ${jsPropName(it.prop)}.`);
@@ -417,7 +465,8 @@ class Generator {
     let members: string;
     const litText = (rs: SetItem[]) => rs.map((r) => (r.t === 'range' ? this.ranges([[r.lo, r.hi]]) : '')).join('');
     if (!okOff && (bad !== null || this.spell)) {
-      if (this.spell || offPlan.raw.length || escs.length) {
+      if (this.spell || this.java || offPlan.raw.length || escs.length) {
+        if (this.java) this.safe('spelled-out-case', 'Java ignores case for ASCII letters only unless UNICODE_CASE is set, and that flag follows different rules. The letters that count as the same here were written out.');
         use = offPlan;
         need = false;
         members = this.ranges(wantLits);
@@ -455,7 +504,7 @@ class Generator {
       return this.leaf('[^\\n]');
     }
     if (excl === 'js') {
-      this.safe('dot-newline', `"." in ${NAMES[this.target]} stops only at \\n. In JavaScript it also stops at \\r, U+2028 and U+2029, so those were listed.`);
+      this.safe('dot-newline', this.java ? '"." in JavaScript stops at \\n, \\r, U+2028 and U+2029. Java has a different list (it adds U+0085), so the four were written out.' : `"." in ${NAMES[this.target]} stops only at \\n. In JavaScript it also stops at \\r, U+2028 and U+2029, so those were listed.`);
       return this.leaf(`[^\\n\\r${literal(0x2028, this.target, true)}${literal(0x2029, this.target, true)}]`);
     }
     return this.leaf('.');
@@ -484,7 +533,7 @@ class Generator {
       case 'bolLf':
       case 'bolPcre': {
         const strict = k === 'bolPcre' && !follow;
-        if (strict && !this.pcre) {
+        if (strict && !this.pcre && !this.java) {
           this.safe('line-start-at-end', 'In PCRE2, multiline "^" does not match after a newline that ends the text. That was kept.');
           return this.js ? this.leaf('(?:^|(?<=\\n)(?=[\\s\\S]))') : this.leaf('(?:\\A|(?<=\\n)(?!\\Z))');
         }
@@ -492,8 +541,8 @@ class Generator {
           this.safe('line-anchors', 'With the m flag, JavaScript also treats \\r, U+2028 and U+2029 as line ends. This pattern uses only \\n, so the anchors were written as lookarounds. If your text has only \\n line ends, plain ^ and $ with the m flag do the same.');
           return this.leaf('(?<=^|\\n)');
         }
-        if (this.pcre && k === 'bolLf' && !follow) {
-          this.safe('line-start-at-end', 'In PCRE2, multiline "^" does not match after a newline that ends the text, but in Python it does. A lookbehind keeps the Python behaviour.');
+        if ((this.pcre || this.java) && k === 'bolLf' && !follow) {
+          this.safe('line-start-at-end', `In ${T}, multiline "^" does not match after a newline that ends the text, but in Python it does. A lookbehind keeps the Python behaviour.`);
           return this.leaf('(?<![^\\n])');
         }
         return this.leaf('^');
@@ -506,13 +555,18 @@ class Generator {
         return this.leaf('$');
       case 'bolJs':
       case 'eolJs':
-        this.safe('line-anchors', `With the m flag, JavaScript also treats \\r, U+2028 and U+2029 as line ends; ${T} uses only \\n. The anchors were written as lookarounds to keep that. If your text has only \\n line ends, plain ^ and $ with the m flag do the same.`);
+        this.safe('line-anchors', this.java ? 'With the m flag, JavaScript treats \\n, \\r, U+2028 and U+2029 as line ends. Java adds U+0085 and takes \\r\\n as one line end, so the anchors were written as lookarounds to keep the JavaScript list.' : `With the m flag, JavaScript also treats \\r, U+2028 and U+2029 as line ends; ${T} uses only \\n. The anchors were written as lookarounds to keep that. If your text has only \\n line ends, plain ^ and $ with the m flag do the same.`);
         return this.leaf(k === 'bolJs' ? `(?<![^${jsEnds}])` : `(?![^${jsEnds}])`);
     }
   }
 
+  /** What stands directly before and after the \\b being written. */
+  beside: { before: Node | undefined; after: Node | undefined } | null = null;
+
   wordb(neg: boolean, mode: EscMode): Out {
     const it = { t: 'esc' as const, k: 'w' as const, mode, neg: false };
+    const beside = this.beside;
+    this.beside = null;
     const plain = neg ? '\\B' : '\\b';
     if (this.py) {
       // Before 3.14, \B did not match in an empty string.
@@ -525,9 +579,15 @@ class Generator {
         this.set([it], false, null); // adds the note about \w
         return this.leaf(body);
       }
-    } else if (this.js && this.cfg.wide && (mode === 'ascii' || mode === 'jsiu')) return this.leaf(plain, this.parsed.node && this.anyFold ? mode === 'jsiu' : null);
+    } else if (this.java) this.safe('word-boundary', 'Java\'s \\b treats an accent mark after a letter as part of the word, and before Java 19 it also counted letters outside ASCII. It was written as lookarounds, which mean the same in every Java version.');
+    else if (this.js && this.cfg.wide && (mode === 'ascii' || mode === 'jsiu')) return this.leaf(plain, this.parsed.node && this.anyFold ? mode === 'jsiu' : null);
     else if (this.nativeEsc(it, false)) return this.leaf(plain);
     const w = this.set([it], false, null);
+    if (this.java && mode !== 'ascii') this.astralBehind = true; // the lookbehind has to see letters outside the BMP whole
+    // Next to a character that is certainly part of a word, one side of the test is already known.
+    const wordAfter = wordEdge(beside?.after, it, true);
+    const wordBefore = wordEdge(beside?.before, it, false);
+    if (this.java && wordAfter !== wordBefore) return this.leaf(wordAfter ? `(?<${neg ? '=' : '!'}${w.text})` : `(?${neg ? '=' : '!'}${w.text})`, w.need);
     const [a, b] = neg ? ['=', '!'] : ['!', '='];
     return this.leaf(`(?:(?<=${w.text})(?${a}${w.text})|(?<!${w.text})(?${b}${w.text}))`, w.need);
   }
@@ -551,11 +611,11 @@ class Generator {
   outName(name: string): string {
     const known = this.names.get(name);
     if (known) return known;
-    const ok = this.py ? /^[\p{XID_Start}_]\p{XID_Continue}*$/u.test(name) && name.normalize('NFKC') === name : this.pcre ? /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) && name.length <= 32 : /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(name);
+    const ok = this.java ? /^[A-Za-z][A-Za-z0-9]*$/.test(name) : this.py ? /^[\p{XID_Start}_]\p{XID_Continue}*$/u.test(name) && name.normalize('NFKC') === name : this.pcre ? /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) && name.length <= 32 : /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(name);
     let out = name;
     if (!ok) {
-      out = name.replace(/[^A-Za-z0-9_]/g, '_').replace(/^(?=\d)/, '_').slice(0, 28) || '_';
-      while ([...this.names.values(), ...this.parsed.names.keys()].includes(out)) out += '_';
+      out = this.java ? name.replace(/[^A-Za-z0-9]/g, '').replace(/^(?![A-Za-z])/, 'g') : name.replace(/[^A-Za-z0-9_]/g, '_').replace(/^(?=\d)/, '_').slice(0, 28) || '_';
+      while ([...this.names.values(), ...this.parsed.names.keys()].includes(out)) out += this.java ? 'x' : '_';
       this.note('differs', 'renamed-group', `${NAMES[this.target]} does not allow the group name "${name}", so it was renamed to "${out}". Update the code that reads it.`);
     }
     this.names.set(name, out);
@@ -579,8 +639,8 @@ class Generator {
     if (n.kind === 'possessive' && (this.js || !canBacktrack({ ...n, kind: 'greedy' }))) return this.atomic({ ...n, kind: 'greedy' }, set);
     if (this.pcre && (n.min > 65535 || (n.max !== Infinity && n.max > 65535))) this.note('cannot', 'repeat-limit', 'PCRE2 does not allow a repeat count above 65535.');
     this.loopNotes(n);
-    // Python runs each pass of a possessive loop on its own; an atomic group around a plain loop does not.
-    if (n.kind === 'possessive' && this.py && n.body.t !== 'atomic' && canBacktrack(n.body)) return this.atomic({ ...n, kind: 'greedy' }, set);
+    // Python and Java run each pass of a possessive loop on its own; an atomic group around a plain loop does not.
+    if (n.kind === 'possessive' && (this.py || this.java) && n.body.t !== 'atomic' && canBacktrack(n.body)) return this.atomic({ ...n, kind: 'greedy' }, set);
     const b = this.gen(n.body, follow && n.min > 0 && n.max === 1, set);
     if (n.max === 1 && n.min === 1 && n.kind !== 'possessive') return b;
     const zero = len(n.body).max === 0;
@@ -594,9 +654,11 @@ class Generator {
   loopNotes(n: Extract<Node, { t: 'quant' }>): void {
     const other = this.src === 'js' ? NAMES[this.target] : NAMES[this.src];
     const u = this.src === 'pcre2' ? 'u' : '';
+    if (this.java && n.max > 1 && nullable(n.body) && len(n.body).max > 0)
+      this.note('differs', 'empty-loops', `The part being repeated can match an empty string. Java leaves the loop as soon as one pass matches nothing, even when more passes are required, while ${NAMES[this.src]} carries on. Matches or groups can differ.`, { pattern: '(?:a|^){2}b', flags: u, input: 'ab' });
     if (!this.crossJs) {
       if (n.max > 1 && mayPreferEmpty(n.body))
-        this.note('differs', 'empty-loops', 'The part being repeated can match an empty string. Python and PCRE2 stop such loops at different moments, so matches or groups can differ.', { pattern: '(|1){0,2}-', flags: u, input: '1-' });
+        this.note('differs', 'empty-loops', `The part being repeated can match an empty string. ${NAMES[this.src]} and ${NAMES[this.target]} stop such loops at different moments, so matches or groups can differ.`, { pattern: '(|1){0,2}-', flags: u, input: '1-' });
       return;
     }
     if (n.max > 1) {
@@ -628,7 +690,13 @@ class Generator {
         }
       }
     }
+    if (this.java && need === true)
+      this.safe('case-backreference', 'On Java 17 and older, a backreference that ignores case throws an IndexOutOfBoundsException when the group holds a character outside the Basic Multilingual Plane, such as an emoji. Java 21 does not.');
     if (!this.crossJs || set.has(n.n)) return this.leaf(text, need);
+    if (this.src === 'js' && this.java) {
+      this.note('differs', 'unset-backreference', `Group ${n.n} may not have matched when \\${n.n} is reached. JavaScript then matches the empty string, but Java fails, and Java has no conditional groups to test for it.`, { pattern: '(a)?\\1b', flags: this.parsed.unit === 'codepoint' ? 'u' : '', input: 'b' });
+      return this.leaf(text, need);
+    }
     if (this.src === 'js') {
       this.safe('unset-backreference', `Group ${n.n} may not have matched when \\${n.n} is reached. JavaScript then matches the empty string, but ${NAMES[this.target]} fails. A conditional keeps the JavaScript behaviour.`);
       return this.leaf(`(?(${no})${text})`, need);
@@ -638,9 +706,9 @@ class Generator {
   }
 
   cond(n: Extract<Node, { t: 'cond' }>, follow: boolean, set: Set<number>): Out {
-    if (this.js) {
-      if (n.yes.t === 'backref' && n.yes.n === n.n && n.no.t === 'empty') return this.backref(n.yes, new Set([n.n]));
-      this.note('cannot', 'conditional', 'JavaScript has no conditional groups (?(1)yes|no). Write the two cases as separate alternatives.');
+    if (this.js || this.java) {
+      if (this.js && n.yes.t === 'backref' && n.yes.n === n.n && n.no.t === 'empty') return this.backref(n.yes, new Set([n.n]));
+      this.note('cannot', 'conditional', `${NAMES[this.target]} has no conditional groups (?(1)yes|no). Write the two cases as separate alternatives.`);
       return this.leaf('');
     }
     const branches = [this.gen(n.yes, follow, new Set([...set, n.n])), this.gen(n.no, follow, set)];
@@ -668,6 +736,19 @@ class Generator {
     if (this.js) return make(this.gen(body, false, set));
 
     const groups = this.bodies;
+    if (this.java) {
+      if (some(body, (x) => x.t === 'backref')) {
+        this.note('cannot', 'lookbehind-width', 'Java does not allow a backreference inside a lookbehind.');
+        return this.leaf('');
+      }
+      // Java looks at how the lookbehind is written: an open-ended repeat is refused even inside {0}.
+      if (len(body, { groups }).max === Infinity || some(body, (x) => x.t === 'quant' && x.max === Infinity)) {
+        this.note('cannot', 'lookbehind-width', 'Java needs every lookbehind to have a maximum length it can work out, and this one has none.');
+        return this.leaf('');
+      }
+      if (!astralSafe(body)) this.astralBehind = true;
+      return make(this.gen(body, false, set));
+    }
     if (this.pcre) {
       const problem = pcreLookbehindError(body, groups, false);
       if (problem) {
@@ -708,15 +789,138 @@ class Generator {
           : `Without UTF mode, PCRE2 works on bytes, so ${byR ? '\\R matches half of "Å"' : '"." matches half of "é"'}. ${NAMES[this.target]} sees whole characters. If you add u to the source pattern, both agree.`,
         { pattern: byR ? '\\R' : '.', flags: '', input: parsed.unit === 'utf16' ? '😀' : byR ? 'Å' : 'é' },
       );
-    if (this.crossJs && mayPreferEmpty(parsed.node))
-      this.note('differs', 'empty-matches', `Only when you look for all matches: after an empty match, JavaScript moves on one character, while ${this.src === 'js' ? NAMES[this.target] : NAMES[this.src]} first tries for a longer match at the same place. The first match is not affected by this.`, { pattern: '|a', flags: this.src === 'pcre2' ? 'u' : '', input: 'a' });
+    if ((this.src === 'js') !== this.steps && mayPreferEmpty(parsed.node))
+      this.note('differs', 'empty-matches', `Only when you look for all matches: after an empty match, ${this.src === 'js' ? 'JavaScript' : NAMES[this.target]} moves on one character, while ${this.src === 'js' ? NAMES[this.target] : NAMES[this.src]} first tries for a longer match at the same place. The first match is not affected by this.`, { pattern: '|a', flags: this.src === 'pcre2' ? 'u' : '', input: 'a' });
+    if (this.java && parsed.unit !== 'utf16' && nullable(parsed.node))
+      this.note('differs', 'empty-in-pair', 'Only when you look for all matches: after an empty match Java moves on by half of a character outside the Basic Multilingual Plane, such as an emoji, so it can report an empty match in the middle of one. Other text is not affected.', { pattern: 'a?', flags: this.src === 'python' ? '' : 'u', input: '\u{1F600}' });
+    if (this.java) {
+      const stale = staleGroups(parsed.node);
+      if (stale.length)
+        this.note('differs', 'stale-groups', `Java does not always clear a group when it backs out of an attempt. That can happen to a group inside an atomic group, a possessive repeat, a lookaround or a repeated group: here, group ${stale.join(', ')}. Java may then report text for it that ${NAMES[this.src]} does not. A backreference to such a group can change the match as well.`, { pattern: '(?=(b))c|K', flags: this.src === 'pcre2' ? 'u' : '', input: 'bK' });
+    }
     if (parsed.sticky && this.py)
       this.note('differs', 'sticky', 'Python has no flag that pins the match to the start position. Call pattern.match(text, pos) instead of search(), and do not use finditer().', { pattern: 'a', flags: this.src === 'js' ? 'uy' : 'uA', input: 'ba' });
+    if (parsed.sticky && this.java)
+      this.note('differs', 'sticky', 'Java has no flag that pins the match to the start position. Set matcher.region(pos, text.length()) and call lookingAt() instead of find().', { pattern: 'a', flags: this.src === 'js' ? 'uy' : 'uA', input: 'ba' });
   }
 }
 
+/** In reading order, without spans that sit inside another one. */
+const tidy = (spans: Span[]): Span[] => {
+  const sorted = [...spans].sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  return sorted.filter((s, i) => !sorted.some((o, k) => k !== i && o[0] <= s[0] && o[1] >= s[1] && (o[0] !== s[0] || o[1] !== s[1] || k < i)));
+};
+
 const flipCase = (s: string): string => s[0] + (s[1] === s[1]!.toLowerCase() ? s[1]!.toUpperCase() : s[1]!.toLowerCase()) + s.slice(2);
 const samePlan = (a: { inline: string[]; raw: Range[]; apart: string[] }, b: typeof a) => a.inline.join() === b.inline.join() && a.apart.join() === b.apart.join() && String(a.raw) === String(b.raw);
+
+/**
+ * Java reads a lookbehind in UTF-16 units unless the pattern text has a character
+ * outside the BMP after it. That goes unnoticed when nothing in the lookbehind can
+ * match such a character, or when it is one "anything but" class: the second half
+ * of the pair then stands in for the whole character.
+ */
+const astralSafe = (body: Node): boolean => {
+  const bmpItem = (x: SetItem) => (x.t === 'range' ? x.hi <= 0xffff : x.t === 'esc' ? !x.neg && (x.mode === 'ascii' || x.k === 'h' || x.k === 'v') : false);
+  const one = body.t === 'group' ? body.body : body;
+  if (one.t === 'dot' || (one.t === 'set' && one.neg && one.items.every(bmpItem) && !one.items.some((x) => x.t === 'range' && x.hi >= 0xd800 && x.lo <= 0xdfff))) return true;
+  return !some(body, (n) => n.t === 'dot' || n.t === 'backref' || (n.t === 'char' && n.cp > 0xffff) || (n.t === 'set' && (n.neg || !n.items.every(bmpItem))));
+};
+
+/**
+ * Groups that java.util.regex may fill in on a path it later abandons, without clearing them again.
+ * It does not restore groups after an atomic group, a possessive repeat, a lookaround or a repeated
+ * group once the rest of the pattern fails. A group that every match sets is always overwritten.
+ */
+const staleGroups = (root: Node): number[] => {
+  const always = alwaysSet(root);
+  const out = new Set<number>();
+  /**
+   * @param once inside an atomic group or a lookaround: wrong only when the final match does not set the group again
+   * @param looped inside a repeat: a pass that is given back leaves its text behind
+   */
+  const visit = (n: Node, once: boolean, looped: boolean): void => {
+    if (n.t === 'group' && (looped || (once && !always.has(n.n)))) out.add(n.n);
+    if (n.t === 'atomic' || n.t === 'look') once = true;
+    if (n.t === 'quant' && (n.max > 1 || n.kind === 'possessive')) {
+      // Java restores a capture group that is itself repeated, unless that happens inside another repeat.
+      if (n.body.t === 'group' && n.kind !== 'possessive' && len(n.body).max > 0) {
+        if (looped || (once && !always.has(n.body.n))) out.add(n.body.n);
+        return visit(n.body.body, once, true);
+      }
+      looped = true;
+    }
+    for (const c of children(n)) visit(c, once, looped);
+  };
+  visit(root, false, false);
+  return [...out].sort((a, b) => a - b);
+};
+
+/**
+ * Can the first character of a match be taken by a "."? Java tries to start a match
+ * in the middle of a surrogate pair, and only "." accepts the second half there.
+ */
+const startsWithDot = (n: Node): { dot: boolean; empty: boolean } => {
+  switch (n.t) {
+    case 'char':
+    case 'set':
+      return { dot: false, empty: false };
+    case 'dot':
+      return { dot: n.excl !== 'js', empty: false };
+    case 'assert':
+      // A match that must begin at the start of the text never begins inside a pair.
+      return { dot: false, empty: n.k !== 'bos' };
+    case 'look':
+      // A group filled in by a lookahead can be matched again by a backreference.
+      return { dot: n.ahead && startsWithDot(n.body).dot, empty: true };
+    case 'group':
+    case 'atomic':
+      return startsWithDot(n.body);
+    case 'quant': {
+      const b = startsWithDot(n.body);
+      return { dot: b.dot, empty: b.empty || n.min === 0 };
+    }
+    case 'seq': {
+      let dot = false;
+      for (const x of n.items) {
+        const r = startsWithDot(x);
+        dot ||= r.dot;
+        if (!r.empty) return { dot, empty: false };
+      }
+      return { dot, empty: true };
+    }
+    case 'alt':
+    case 'cond': {
+      const rs = children(n).map(startsWithDot);
+      return { dot: rs.some((r) => r.dot), empty: rs.some((r) => r.empty) };
+    }
+    default:
+      return { dot: false, empty: true };
+  }
+};
+
+/** True when the first (or last) character this node matches is always a word character of the given kind. */
+const wordEdge = (n: Node | undefined, word: Extract<SetItem, { t: 'esc' }>, first: boolean): boolean => {
+  if (!n) return false;
+  const isWord = (cp: number) => itemMatches(word, cp);
+  switch (n.t) {
+    case 'char':
+      return (n.i ? variants(n.cp, n.i) : [n.cp]).every(isWord);
+    case 'set':
+      return !n.neg && n.i === null && n.items.length > 0 && n.items.every((x) => (x.t === 'range' ? x.hi - x.lo < 256 && Array.from({ length: x.hi - x.lo + 1 }, (_, k) => x.lo + k).every(isWord) : x.t === 'esc' && !x.neg && (x.k === 'w' ? x.mode === 'ascii' || x.mode === word.mode : x.k === 'd' && (x.mode === 'ascii' || ['py', 'uni', 'pcre'].includes(word.mode)))));
+    case 'group':
+    case 'atomic':
+      return wordEdge(n.body, word, first);
+    case 'quant':
+      return n.min > 0 && wordEdge(n.body, word, first);
+    case 'seq':
+      return wordEdge(first ? n.items[0] : n.items[n.items.length - 1], word, first);
+    case 'alt':
+      return n.items.every((x) => wordEdge(x, word, first));
+    default:
+      return false;
+  }
+};
 
 const splitAlternatives = (n: Node): Node[] => (n.t === 'alt' ? n.items.flatMap(splitAlternatives) : [n]);
 
@@ -780,7 +984,7 @@ const smallProp = (_: string, it: Extract<SetItem, { t: 'prop' }>): Range[] | nu
 };
 
 /** Tries both flag choices for the target and keeps the one with the fewest problems. */
-export const generate = (parsed: Parsed, target: Flavour, only?: boolean): Generated => {
+export const generate = (parsed: Parsed, target: Target, only?: boolean): Generated => {
   let best: Generated | null = null;
   let bestCost = Infinity;
   for (const wide of only === undefined ? [true, false] : [only, !only]) {

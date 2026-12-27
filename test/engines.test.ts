@@ -1,19 +1,19 @@
-/** Compares conversions with the real engines: Node, Python re and PCRE2. */
+/** Compares conversions with the real engines: Node, Python re, PCRE2 and, when a JDK is installed, Java. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type Conversion, type Flavour, convert } from '../src/index.ts';
+import { type Conversion, type Flavour, type Target, convert } from '../src/index.ts';
 import type { EscKind, EscMode, Fold, SetItem } from '../src/ast.ts';
 import { itemMatches, variants } from '../src/charset.ts';
 import { align } from '../src/witness.ts';
 import { corpus, replacements } from './corpus.ts';
-import { type Failure, check, randomCases } from './fuzz.ts';
-import { type Job, needsPlainPcre, run, versions } from './harness.ts';
+import { type Failure, TARGETS, check, randomCases } from './fuzz.ts';
+import { type Job, hasJava, needsPlainPcre, run, versions } from './harness.ts';
 
-const ALL: Flavour[] = ['js', 'python', 'pcre2'];
 const report = (failures: Failure[]) => failures.slice(0, 10).map((f) => JSON.stringify(f)).join('\n');
 
 test('engines', (t) => {
   t.diagnostic(JSON.stringify(versions()));
+  if (!hasJava()) t.diagnostic('No JDK found: conversions to Java are not checked in this run.');
 });
 
 test('character lists and case folding match the engines for every code point', (t) => {
@@ -23,7 +23,7 @@ test('character lists and case folding match the engines for every code point', 
   const input = every.join('');
   const offsets: number[] = [];
   every.reduce((at, c, i) => ((offsets[i] = at), at + c.length), 0);
-  const expect: [Flavour, string, string, SetItem][] = [];
+  const expect: [Target, string, string, SetItem][] = [];
   const item = (k: EscKind, mode: EscMode): SetItem => ({ t: 'esc', k, mode, neg: false });
   const newEnough = (engine: string) => Number(v[engine]!.split('.')[0]) >= Number(v.nodeUnicode!.split('.')[0]);
   for (const k of ['d', 'w', 's'] as const) {
@@ -32,6 +32,7 @@ test('character lists and case folding match the engines for every code point', 
     if (newEnough('pcre2Unicode')) expect.push(['pcre2', `\\${k}`, 'u', item(k, k === 'd' ? 'uni' : 'pcre')]);
   }
   expect.push(['js', '\\w', 'iu', item('w', 'jsiu')], ['pcre2', '\\h', 'u', item('h', 'uni')], ['pcre2', '\\v', 'u', item('v', 'uni')]);
+  if (hasJava()) expect.push(['java', '\\d', '', item('d', 'ascii')], ['java', '\\w', '', item('w', 'ascii')], ['java', '\\s', '', item('s', 'ascii')], ['java', '\\h', '', item('h', 'uni')], ['java', '\\v', '', item('v', 'uni')]);
   const res = run(expect.map(([flavour, p, flags]) => ({ flavour, pattern: `${p}+`, flags, input })));
   expect.forEach(([flavour, p, flags, it], i) => {
     const hit = new Uint8Array(input.length);
@@ -43,7 +44,8 @@ test('character lists and case folding match the engines for every code point', 
   // Case folding: ask each engine which cased characters match each other.
   const cased = every.filter((c) => c.toLowerCase() !== c || c.toUpperCase() !== c || /\p{Changes_When_Casefolded}/u.test(c));
   const all = cased.join('');
-  const folds: [Flavour, string, Fold, RegExp | null][] = [['js', 'i', 'js', null], ['js', 'iu', 'uni', null]];
+  const folds: [Target, string, Fold, RegExp | null][] = [['js', 'i', 'js', null], ['js', 'iu', 'uni', null]];
+  if (hasJava()) folds.push(['java', 'i', 'ascii', null]);
   if (newEnough('pythonUnicode')) folds.push(['python', 'i', 'py', null]);
   if (newEnough('pcre2Unicode')) folds.push(['pcre2', 'iu', 'uni', null]);
   for (const [flavour, flags, fold] of folds) {
@@ -61,7 +63,7 @@ test('character lists and case folding match the engines for every code point', 
 test('corpus: no silent difference in any direction', (t) => {
   const v = versions();
   // Script lists change between Unicode versions, so compare them only on engines as new as Node.
-  const current = Number(v.pcre2Unicode!.split('.')[0]) >= Number(v.nodeUnicode!.split('.')[0]);
+  const current = [v.pcre2Unicode!, ...(v.javaUnicode ? [v.javaUnicode] : [])].every((u) => Number(u.split('.')[0]) >= Number(v.nodeUnicode!.split('.')[0]));
   const { failures, stats } = check(corpus.filter((c) => current || !/Greek/.test(c.pattern)), 12, 1);
   t.diagnostic(`${corpus.length} corpus patterns: ${JSON.stringify(stats)}`);
   assert.equal(failures.length, 0, report(failures));
@@ -74,17 +76,17 @@ test('random patterns: no silent difference in any direction', (t) => {
 });
 
 test('every example shown to the user really shows a difference', (t) => {
-  const seen = new Map<string, { from: Flavour; to: Flavour; r: Conversion }>();
+  const seen = new Map<string, { from: Flavour; to: Target; r: Conversion }>();
   const jobs: Job[] = [];
   const checks: { label: string; groups: number[] }[] = [];
-  const pair = (label: string, from: Flavour, to: Flavour, a: { pattern: string; flags: string }, b: { pattern: string; flags: string }, input: string, groups: number[]) => {
+  const pair = (label: string, from: Flavour, to: Target, a: { pattern: string; flags: string }, b: { pattern: string; flags: string }, input: string, groups: number[]) => {
     jobs.push({ flavour: from, ...a, input, noAutoPossess: needsPlainPcre(from, a.pattern) }, { flavour: to, ...b, input });
     checks.push({ label, groups });
   };
   let witnesses = 0;
   let needed = 0;
   for (const c of corpus)
-    for (const to of ALL) {
+    for (const to of TARGETS) {
       if (to === c.from) continue;
       let r: Conversion;
       try {
@@ -124,7 +126,7 @@ test('replacement strings give the same output', () => {
   const labels: string[] = [];
   const blocked: string[] = [];
   for (const c of replacements)
-    for (const to of ALL) {
+    for (const to of TARGETS) {
       if (to === c.from) continue;
       const r = convert(c.pattern, { ...c, to });
       if (r.replacement === null || r.pattern === null) {
@@ -140,5 +142,5 @@ test('replacement strings give the same output', () => {
     assert.equal(res[2 * i]!.error, undefined, label);
     assert.deepEqual(res[2 * i + 1], res[2 * i], label);
   });
-  assert.deepEqual(blocked, ["js>python [$`|$']"]);
+  assert.deepEqual(blocked, ["js>python [$`|$']", ...(hasJava() ? ["js>java [$`|$']"] : [])]);
 });

@@ -1,7 +1,9 @@
 /** Keeps the pages under docs/ in step with the code. */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import * as backtracking from '../src/backtracking.ts';
 import * as library from '../src/index.ts';
@@ -33,6 +35,34 @@ test('docs: the printed examples are what the tool prints', () => {
   const cannot = cli('-f', 'pcre2', '-t', 'python', 'a\\Kb');
   assert.equal(block(page, 'cannot-example'), cannot.stdout.trimEnd());
   assert.equal(cannot.status, 2);
+  assert.equal(block(page, 'java-example'), cli('--from', 'python', '--to', 'java', '^\\w+$').stdout.trimEnd());
+});
+
+test('docs: the batch example is what the tool prints, in the README too', () => {
+  const page = read('docs/cli.html');
+  const dir = mkdtempSync(join(tmpdir(), 'regex-port-docs-'));
+  try {
+    const file = join(dir, 'patterns.txt');
+    writeFileSync(file, block(page, 'batch-input') + '\n');
+    const r = cli('--from', 'python', '--to', 'js', '--batch', file);
+    assert.equal(block(page, 'batch-example'), r.stdout.trimEnd());
+    assert.equal(r.status, 3);
+    const readme = read('README.md');
+    assert.ok(readme.includes('```text\n' + block(page, 'batch-input') + '\n```'), 'README has other patterns');
+    assert.ok(readme.includes('```text\n' + r.stdout.trimEnd() + '\n```'), 'README shows other batch output');
+    assert.ok(readme.includes('```text\n' + block(page, 'java-example') + '\n```'), 'README shows other Java output');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('docs: Java and the note marks are described where the options are', () => {
+  for (const file of ['docs/cli.html', 'docs/api.html', 'README.md']) {
+    const text = read(file);
+    assert.match(text, /java/, `${file} does not mention the Java target`);
+    assert.match(text, /spans/, `${file} does not describe spans`);
+  }
+  assert.match(read('README.md'), /## Decisions made for the owner to confirm/);
 });
 
 test('docs: the library examples give the documented values', async () => {

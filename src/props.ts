@@ -70,3 +70,14 @@ export const pcreProp = (p: Prop): string | null => {
   if (p.kind === 'bin') return BIN_LOOSE.has(loose(p.value)) ? p.value : null;
   return `${p.kind}:${p.value}`;
 };
+
+/** Binary properties java.util.regex knows as \\p{IsName}. The emoji ones need Java 21. */
+const JAVA_BINARY = ['Alphabetic', 'Ideographic', 'Lowercase', 'Uppercase', 'White_Space', 'Hex_Digit', 'Join_Control', 'Noncharacter_Code_Point', 'Emoji', 'Emoji_Presentation', 'Emoji_Modifier', 'Emoji_Modifier_Base', 'Emoji_Component', 'Extended_Pictographic'];
+
+/** The text inside \\p{...} for Java, or null when Java has no such property. */
+export const javaProp = (p: Prop): string | null => {
+  if (p.kind === 'gc') return p.value;
+  if (p.kind === 'sc') return `Is${p.value}`;
+  if (p.kind === 'bin') return JAVA_BINARY.includes(p.value) ? `Is${p.value}` : null;
+  return null; // no script extensions
+};

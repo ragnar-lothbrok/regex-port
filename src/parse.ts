@@ -44,6 +44,8 @@ class Parser {
   closed = new Set<number>();
   pendingNames: { name: string; index: number; node: { n: number } }[] = [];
   droppedLayout = false;
+  /** Where the piece that starts at each index ends, to give notes a span. */
+  ends = new Map<number, number>();
 
   constructor(src: string, flags: string, flavour: Flavour) {
     this.src = src;
@@ -179,6 +181,7 @@ class Parser {
     this.checkLookbehinds(node);
     if (this.droppedLayout)
       this.notes.unshift({ kind: 'safe', code: 'verbose', message: 'Comments and layout whitespace were removed. The converted pattern is written in the compact form.' });
+    for (const n of this.notes) if (n.index !== undefined) n.spans = [[n.index, this.ends.get(n.index) ?? Math.min(n.index + 1, this.src.length)]];
     return { flavour: this.flavour, node, groupCount: this.groupCount, names: this.names, unit: this.unit, sticky: this.sticky, notes: this.notes };
   }
 
@@ -283,8 +286,15 @@ class Parser {
       if (c === undefined || (!this.quoting && (c === '|' || c === ')'))) break;
       const start = this.pos;
       const r = this.atom();
-      if (!r) continue;
-      items.push(this.quantified(r.node, r.repeatable, start));
+      if (!r) {
+        this.ends.set(start, this.pos);
+        continue;
+      }
+      r.node.span ??= [start, this.pos];
+      const node = this.quantified(r.node, r.repeatable, start);
+      node.span ??= [start, this.pos];
+      this.ends.set(start, this.pos);
+      items.push(node);
     }
     return seq(items);
   }

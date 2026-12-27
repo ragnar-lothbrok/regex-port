@@ -1,5 +1,5 @@
 /** Translates replacement strings: "$1" in JavaScript, "\1" in Python, "${1}" in PCRE2. */
-import { type Flavour, type Parsed, RegexSyntaxError } from './ast.ts';
+import { type Flavour, type Parsed, RegexSyntaxError, type Target } from './ast.ts';
 import { type Draft, flavourName } from './generate.ts';
 
 export type Piece = { t: 'text'; s: string } | { t: 'group'; n: number } | { t: 'before' } | { t: 'after' } | { t: 'input' };
@@ -85,16 +85,18 @@ export const parseReplacement = (src: string, flavour: Flavour, parsed: Parsed):
   return out;
 };
 
-export const writeReplacement = (pieces: Piece[], target: Flavour, groups: number[], note: (d: Draft) => void): string => {
+export const writeReplacement = (pieces: Piece[], target: Target, groups: number[], note: (d: Draft) => void): string => {
   let out = '';
   for (const p of pieces) {
-    if (p.t === 'text') out += target === 'python' ? p.s.replace(/\\/g, '\\\\') : p.s.replace(/\$/g, '$$$$');
+    if (p.t === 'text' && target === 'java') out += (/\$\d+$/.test(out) && /^\d/.test(p.s) ? '\\' : '') + p.s.replace(/[\\$]/g, '\\$&'); // "\0" keeps a digit apart from "$1"
+    else if (p.t === 'text') out += target === 'python' ? p.s.replace(/\\/g, '\\\\') : p.s.replace(/\$/g, '$$$$');
     else if (p.t === 'group') {
       const n = groups[p.n] ?? p.n;
       if (target === 'python') out += `\\g<${n}>`;
       else if (target === 'pcre2') out += `\${${n}}`;
+      else if (target === 'java') out += `$${n}`;
       else out += n === 0 ? '$&' : `$${String(n).padStart(2, '0')}`;
-    } else if (target === 'python' || (p.t === 'input' && target === 'js')) {
+    } else if (target === 'python' || target === 'java' || (p.t === 'input' && target === 'js')) {
       const what = p.t === 'before' ? 'the text before the match' : p.t === 'after' ? 'the text after the match' : 'the whole input';
       note({ kind: 'cannot', code: 'replacement', message: `${flavourName(target)} replacement strings cannot insert ${what}. Pass a function instead of a string.` });
     } else {

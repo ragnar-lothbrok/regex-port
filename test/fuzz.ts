@@ -5,11 +5,13 @@
  * when a converted pattern does not compile, or when the simulator disagrees
  * with the real engine.
  */
-import { type Conversion, type Flavour, type Match, RegexSyntaxError, StepLimit, convert, parse, simulate } from '../src/index.ts';
+import { type Conversion, type Flavour, type Match, type Parsed, RegexSyntaxError, StepLimit, type Target, convert, parse, simulate } from '../src/index.ts';
 import { align, random, sample } from '../src/witness.ts';
-import { type Job, type Result, needsPlainPcre, round, run, versions } from './harness.ts';
+import { type Job, type Result, hasJava, needsPlainPcre, round, run, versions } from './harness.ts';
 
 const ALL: Flavour[] = ['js', 'python', 'pcre2'];
+/** Java is checked as a target when a JDK is installed. */
+export const TARGETS: Target[] = hasJava() ? [...ALL, 'java'] : ALL;
 
 const generator = (flavour: Flavour, rnd: () => number) => {
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
@@ -90,9 +92,12 @@ const generator = (flavour: Flavour, rnd: () => number) => {
 /** Before Python 3.14, \B did not match in an empty string. The tool follows 3.14. */
 const oldPython = Number(versions().python!.split('.')[1]) < 14;
 
+/** Java 17 and older throw on a case-insensitive backreference to text outside the BMP. The tool says so in a note. */
+const oldJava = hasJava() && Number(versions().java!.split('.')[0]) < 21;
+
 const text = (m: Match[]) => JSON.stringify(m.map((x) => x.map((s) => s && s.map(round))));
 
-export type Failure = { kind: string; from: Flavour; pattern: string; flags: string; to?: Flavour; toPattern?: string; toFlags?: string; input?: string; expected?: string; got?: string };
+export type Failure = { kind: string; from: Flavour; pattern: string; flags: string; to?: Target; toPattern?: string; toFlags?: string; input?: string; expected?: string; got?: string };
 export type Stats = Record<string, number>;
 
 /** Checks a list of patterns against the engines. Shared by the fuzzer and the corpus test. */
@@ -157,7 +162,7 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
         });
       });
 
-    for (const to of ALL) {
+    for (const to of TARGETS) {
       if (to === c.from) continue;
       let r: Conversion;
       try {
@@ -174,19 +179,19 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
       const differs = r.notes.some((n) => n.kind === 'differs');
       bump(`${way} ${differs ? 'differs' : 'safe'}`);
       const target = { toPattern: r.pattern, toFlags: r.flags };
-      let parsedTarget;
+      let parsedTarget: Parsed | null = null;
       try {
-        parsedTarget = parse(r.pattern, r.flags, to);
+        if (to !== 'java') parsedTarget = parse(r.pattern, r.flags, to);
       } catch (e) {
         failures.push({ kind: 'converted pattern is not valid', ...base, to, ...target, got: (e as Error).message });
         continue;
       }
       list.forEach((input, i) => {
-        if (!quick(parsedTarget, input)) return void bump('skipped slow inputs');
+        if (parsedTarget && !quick(parsedTarget, input)) return void bump('skipped slow inputs');
         const at = add({ flavour: to, pattern: r.pattern!, flags: r.flags, input });
         let sim: string | null = null;
         try {
-          sim = text(simulate(parsedTarget, input));
+          if (parsedTarget) sim = text(simulate(parsedTarget, input));
         } catch {
           // too slow
         }
@@ -194,10 +199,10 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
           const a = res[sourceAt[i]!]!;
           const b = res[at]!;
           if (b.error) {
-            if (!/limit/.test(b.error)) failures.push({ kind: 'converted pattern does not compile', ...base, to, ...target, got: b.error });
+            if (!/limit/.test(b.error) && !(to === 'java' && oldJava && /index \d+, ?length \d+/.test(b.error))) failures.push({ kind: 'converted pattern does not compile', ...base, to, ...target, input, got: b.error });
             return;
           }
-          if (sim !== null && sim !== JSON.stringify(b.matches)) failures.push({ kind: 'simulator', from: to, pattern: r.pattern!, flags: r.flags, input, expected: JSON.stringify(b.matches), got: sim });
+          if (sim !== null && sim !== JSON.stringify(b.matches)) failures.push({ kind: 'simulator', from: to as Flavour, pattern: r.pattern!, flags: r.flags, input, expected: JSON.stringify(b.matches), got: sim });
           if (a.error) return;
           bump(`${way} comparisons`);
           const want = JSON.stringify(a.matches);

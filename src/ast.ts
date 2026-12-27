@@ -5,6 +5,9 @@
  */
 export type Flavour = 'js' | 'python' | 'pcre2';
 
+/** What a pattern can be converted to. Java is written but not read. */
+export type Target = Flavour | 'java';
+
 /** Which characters count as "the same letter" when ignoring case. */
 export type Fold = 'ascii' | 'js' | 'uni' | 'py' | 'pylow'; // pylow: Python backreferences
 
@@ -35,7 +38,7 @@ export type AssertKind =
   | 'eolLf' // end, or before any \n
   | 'eolJs'; // end, or before \n \r U+2028 U+2029
 
-export type Node =
+export type Node = (
   | { t: 'empty' }
   | { t: 'never' }
   | { t: 'char'; cp: number; i: Fold | null }
@@ -51,7 +54,14 @@ export type Node =
   | { t: 'backref'; n: number; i: Fold | null }
   | { t: 'cond'; n: number; yes: Node; no: Node }
   | { t: 'seq'; items: Node[] }
-  | { t: 'alt'; items: Node[] };
+  | { t: 'alt'; items: Node[] }
+) & {
+  /** Where this piece was written in the source pattern: start and end index. */
+  span?: Span;
+};
+
+/** A stretch of the source pattern, as [start, end) string indexes. */
+export type Span = [start: number, end: number];
 
 export type NoteKind = 'safe' | 'differs' | 'cannot';
 
@@ -72,6 +82,8 @@ export type Note = {
   message: string;
   /** Position in the source pattern, when the note is about one place. */
   index?: number;
+  /** Every place in the source pattern this note is about, in order. Absent for notes about the whole pattern. */
+  spans?: Span[];
   example?: Example;
 };
 

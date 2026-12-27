@@ -1,17 +1,18 @@
-import { type Example, type Flavour, type Note, type Parsed, RegexSyntaxError } from './ast.ts';
+import { type Example, type Flavour, type Note, type Parsed, type Span, type Target, RegexSyntaxError } from './ast.ts';
 import { type Draft, flavourName, generate } from './generate.ts';
 import { parse } from './parse.ts';
 import { parseReplacement, writeReplacement } from './replacement.ts';
 import { type Match, NotSimulated, StepLimit, simulate } from './simulate.ts';
 import { findWitness } from './witness.ts';
 
-export type { Example, Flavour, Match, Note, Parsed };
+export type { Example, Flavour, Match, Note, Parsed, Span, Target };
 export { FLAG_HELP, parse } from './parse.ts';
 export { NotSimulated, RegexSyntaxError, StepLimit, flavourName, simulate };
 
 export type Options = {
   from: Flavour;
-  to: Flavour;
+  /** Any source flavour, or 'java', which can be written but not read. */
+  to: Target;
   flags?: string;
   /** A replacement string in the source flavour, to convert along with the pattern. */
   replacement?: string;
@@ -23,13 +24,13 @@ export type Conversion = {
   /** The converted pattern, or null when some part cannot be converted. */
   pattern: string | null;
   flags: string;
-  /** Ready to paste: a JS literal, a re.compile(...) call, or a delimited PCRE pattern. */
+  /** Ready to paste: a JS literal, a re.compile(...) call, a delimited PCRE pattern, or a Pattern.compile(...) call. */
   code: string | null;
   replacement: string | null;
   notes: Note[];
   /** groups[n] is the number of source group n in the converted pattern. */
   groups: number[];
-  /** An input on which the two patterns give different results, when one was found. */
+  /** An input on which the two patterns give different results, when one was found. Never set for Java, which is not simulated. */
   witness: Witness | null;
 };
 
@@ -48,10 +49,35 @@ const pcreCode = (pattern: string, flags: string): string => {
   return d ? `${d}${pattern}${d}${flags}` : `/${pattern.replace(/\//g, '\\/')}/${flags}`;
 };
 
-export const toCode = (pattern: string, flags: string, flavour: Flavour): string =>
-  flavour === 'js' ? `/${pattern || '(?:)'}/${flags}` : flavour === 'python' ? pythonCode(pattern, flags) : pcreCode(pattern, flags);
+const javaCode = (pattern: string, flags: string): string => {
+  const names: Record<string, string> = { i: 'Pattern.CASE_INSENSITIVE', m: 'Pattern.MULTILINE', s: 'Pattern.DOTALL', d: 'Pattern.UNIX_LINES' };
+  const fl = [...flags].map((f) => names[f]).filter(Boolean).join(' | ');
+  // The marker the generator adds is U+10000. Written as an escape it survives any source file encoding and font.
+  const text = pattern.replace(/[\\"]/g, '\\$&').replace(/\u{10000}/gu, '\\uD800\\uDC00');
+  return `Pattern.compile("${text}"${fl ? `, ${fl}` : ''})`;
+};
 
-const attachExample = (d: Draft, from: Flavour, to: Flavour, wide: boolean): Note => {
+export const toCode = (pattern: string, flags: string, flavour: Target): string =>
+  flavour === 'java' ? javaCode(pattern, flags) : flavour === 'js' ? `/${pattern || '(?:)'}/${flags}` : flavour === 'python' ? pythonCode(pattern, flags) : pcreCode(pattern, flags);
+
+/**
+ * For showing where a note applies: the pattern, then a line with ^ under each span.
+ * Long patterns and ones with control characters give one line that names the pieces instead.
+ */
+export const underline = (pattern: string, spans: Span[]): string[] => {
+  const cps = [...pattern];
+  if (cps.length > 100 || /[\u0000-\u001f\u007f\u2028\u2029]/.test(pattern))
+    return [`In the pattern: ${spans.slice(0, 5).map(([a, b]) => `${JSON.stringify(pattern.slice(a, b))} at position ${a}`).join(', ')}${spans.length > 5 ? `, and ${spans.length - 5} more` : ''}`];
+  let marks = '';
+  let at = 0;
+  for (const c of cps) {
+    marks += spans.some(([a, b]) => at >= a && at < b) ? '^' : ' ';
+    at += c.length;
+  }
+  return [pattern, marks.trimEnd()];
+};
+
+const attachExample = (d: Draft, from: Flavour, to: Target, wide: boolean): Note => {
   const { ask, ...note } = d;
   if (!ask) return note;
   const parsed = parse(ask.pattern, ask.flags, from);
@@ -73,7 +99,7 @@ export const convert = (pattern: string, options: Options): Conversion => {
   const g = generate(parsed, to);
   drafts.push(...g.notes);
   if (from === 'js' && /[gd]/.test(flags))
-    drafts.push({ kind: 'safe', code: 'call-flags', message: `${flags.includes('g') ? 'g' : 'd'} is not part of the pattern outside JavaScript. ${flags.includes('g') ? (to === 'python' ? 'Use finditer(), findall() or sub() to work on every match.' : 'Use preg_match_all() in PHP, or call pcre2_match() in a loop.') : 'Match positions are always available.'}` });
+    drafts.push({ kind: 'safe', code: 'call-flags', message: `${flags.includes('g') ? 'g' : 'd'} is not part of the pattern outside JavaScript. ${flags.includes('g') ? (to === 'python' ? 'Use finditer(), findall() or sub() to work on every match.' : to === 'java' ? 'Call matcher.find() in a loop, or use replaceAll(), to work on every match.' : 'Use preg_match_all() in PHP, or call pcre2_match() in a loop.') : 'Match positions are always available.'}` });
   const written = repl && writeReplacement(repl, to, g.groups, (d) => drafts.push(d));
   if (repl && to === 'pcre2' && repl.some((p) => p.t === 'group' && p.n > 0))
     drafts.push({ kind: 'safe', code: 'replacement-unset', message: 'pcre2_substitute() reports an error for a group that did not match unless PCRE2_SUBSTITUTE_UNSET_EMPTY is set. JavaScript and Python insert an empty string.' });
@@ -90,6 +116,6 @@ export const convert = (pattern: string, options: Options): Conversion => {
     groups: g.groups,
     witness: null,
   };
-  if (examples && !blocked && notes.some((n) => n.kind === 'differs')) result.witness = findWitness(parsed, parse(g.pattern, g.flags, to), g.groups);
+  if (examples && !blocked && to !== 'java' && notes.some((n) => n.kind === 'differs')) result.witness = findWitness(parsed, parse(g.pattern, g.flags, to), g.groups);
   return result;
 };

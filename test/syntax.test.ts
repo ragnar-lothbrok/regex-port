@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { type Flavour, RegexSyntaxError, convert, parse } from '../src/index.ts';
-import { type Job, run, versions } from './harness.ts';
+import { type Job, hasJava, run, versions } from './harness.ts';
 
 // Every ASCII punctuation mark, doubled and at both ends of a class, with a
 // shorthand that forces the class to be split up when it is converted.
@@ -46,7 +46,7 @@ test('syntax: the same patterns are valid here and in the engines, and all outpu
         return;
       }
       if (error) return;
-      for (const to of ['js', 'python', 'pcre2'] as const) {
+      for (const to of ['js', 'python', 'pcre2', ...(hasJava() ? (['java'] as const) : [])] as const) {
         if (to === from) continue;
         const r = convert(pattern, { from, to, flags, examples: false });
         if (r.pattern !== null) out.push({ label: `${label} > ${to} /${r.pattern}/${r.flags}`, job: { flavour: to, pattern: r.pattern, flags: r.flags, input: '' } });

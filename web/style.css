@@ -32,7 +32,8 @@ h2 { font-size: 18px; line-height: 1.3; margin: 0 0 10px; }
 #examples { display: flex; flex-wrap: wrap; gap: 6px; }
 button, select, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 5px 11px; }
-button:hover { border-color: var(--accent); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button:hover:not(:disabled) { border-color: var(--accent); }
 #examples button { font-size: 14px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .columns { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 14px; }
@@ -68,6 +69,8 @@ pre.code { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; background
 .differs .badge { background: var(--differs-bg); color: var(--differs); }
 .cannot .badge { background: var(--cannot-bg); color: var(--cannot); }
 .note p { margin: 0; max-width: 78ch; overflow-wrap: anywhere; }
+.note .where { margin: 6px 0 0; padding: 5px 9px; font-size: 14px; max-height: 7.5em; overflow: auto; }
+.note .where mark { background: var(--hit-b); outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); }
 .note .ex { margin-top: 5px; color: var(--soft); font-size: 15px; }
 .note code, .backtracking code, .verdict code { font-family: var(--mono); font-size: 0.92em; background: light-dark(#eceff3, #262c35); border-radius: 4px; padding: 1px 5px; color: var(--ink); overflow-wrap: anywhere; }
 .backtracking { margin: 14px 0 0; color: var(--soft); max-width: 90ch; }

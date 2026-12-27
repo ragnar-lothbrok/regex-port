@@ -1,15 +1,17 @@
 import type { BacktrackingReport } from '../src/backtracking.ts';
-import type { Conversion, Flavour, Match, Note } from '../src/index.ts';
+import type { Conversion, Flavour, Match, Note, Target } from '../src/index.ts';
 import type { Request } from './worker.ts';
 
-const NAMES: Record<Flavour, string> = { js: 'JavaScript', python: 'Python re', pcre2: 'PCRE2' };
-const FLAVOURS = Object.keys(NAMES) as Flavour[];
+const NAMES: Record<Target, string> = { js: 'JavaScript', python: 'Python re', pcre2: 'PCRE2', java: 'Java' };
+/** Java can be written but not read, so it is offered as a target only. */
+const TARGETS = Object.keys(NAMES) as Target[];
+const FLAVOURS = TARGETS.filter((f): f is Flavour => f !== 'java');
 const FLAGS: Record<Flavour, [string, string][]> = {
   js: [['i', 'ignore case'], ['m', 'multiline'], ['s', 'dot matches all'], ['u', 'unicode'], ['y', 'sticky']],
   python: [['i', 'IGNORECASE'], ['m', 'MULTILINE'], ['s', 'DOTALL'], ['x', 'VERBOSE'], ['a', 'ASCII']],
   pcre2: [['i', 'caseless'], ['m', 'multiline'], ['s', 'dotall'], ['x', 'extended'], ['u', 'UTF + UCP'], ['D', 'dollar end only'], ['U', 'ungreedy'], ['A', 'anchored']],
 };
-type State = { from: Flavour; to: Flavour; pattern: string; flags: string; replacement: string; text: string };
+type State = { from: Flavour; to: Target; pattern: string; flags: string; replacement: string; text: string };
 
 const EXAMPLES: { name: string; state: Partial<State> & Pick<State, 'from' | 'to' | 'pattern'> }[] = [
   { name: '$ and the last newline', state: { from: 'python', to: 'js', pattern: '^\\w+@example\\.com$', text: 'sam@example.com\n' } },
@@ -19,6 +21,7 @@ const EXAMPLES: { name: string; state: Partial<State> & Pick<State, 'from' | 'to
   { name: 'Verbose', state: { from: 'python', to: 'pcre2', pattern: '(\\d+)   # amount\n\\s*\n(kg|lb)  # unit', flags: 'xi', text: '12 KG, 3lb' } },
   { name: 'Lookbehind', state: { from: 'js', to: 'python', pattern: '(?<=\\$|USD )\\d+', flags: 'u', text: '$42 USD 17 €9' } },
   { name: 'Slow pattern', state: { from: 'js', to: 'python', pattern: '^(a+)+$', flags: 'u', text: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab' } },
+  { name: 'To Java', state: { from: 'python', to: 'java', pattern: '\\b(?P<word>\\w+)\\s+(?P=word)\\b', flags: 'i', text: 'It is is fine' } },
   { name: 'Recursion', state: { from: 'pcre2', to: 'python', pattern: '\\((?:[^()]++|(?R))*\\)', flags: 'u', text: '(a(b)c)' } },
 ];
 
@@ -95,12 +98,15 @@ const load = (): boolean => {
   const q = new URLSearchParams(location.hash.slice(1));
   if (!q.has('pattern')) return false;
   const f = (k: string, d: Flavour): Flavour => (FLAVOURS.includes(q.get(k) as Flavour) ? (q.get(k) as Flavour) : d);
-  Object.assign(state, { from: f('from', 'python'), to: f('to', 'js'), pattern: q.get('pattern') ?? '', flags: q.get('flags') ?? '', replacement: q.get('replacement') ?? '', text: q.get('text') ?? '' });
+  Object.assign(state, { from: f('from', 'python'), to: q.get('to') === 'java' ? 'java' : f('to', 'js'), pattern: q.get('pattern') ?? '', flags: q.get('flags') ?? '', replacement: q.get('replacement') ?? '', text: q.get('text') ?? '' });
   return true;
 };
 
 const fillForm = () => {
   for (const k of ['from', 'to', 'pattern', 'replacement', 'text'] as const) $<HTMLInputElement>(k).value = state[k];
+  const swap = $<HTMLButtonElement>('swap');
+  swap.disabled = state.to === 'java';
+  swap.title = swap.disabled ? 'Java patterns cannot be read yet, so the direction cannot be swapped' : 'Swap source and target';
   $('flags').replaceChildren(
     ...FLAGS[state.from].map(([f, name]) => {
       const box = el('input', { type: 'checkbox', checked: state.flags.includes(f) });
@@ -162,12 +168,26 @@ const block = (title: string, text: string) => el('div', {}, el('div', { classNa
 // --- Results ---
 
 const TITLES = { safe: 'Rewritten safely', differs: 'Behaves differently', cannot: 'Cannot be converted' };
-const slashed = (p: string, f: string, flavour: Flavour) => (flavour === 'python' ? `${p}${f ? `  (flags: ${f})` : ''}` : `/${p}/${f}`);
+const slashed = (p: string, f: string, flavour: Target) => (flavour === 'python' || flavour === 'java' ? `${p}${f ? `  (flags: ${f})` : ''}` : `/${p}/${f}`);
+
+/** The source pattern with the parts a note is about marked. */
+const where = (pattern: string, spans: [number, number][]): HTMLElement => {
+  const pre = el('pre', { className: 'code where', title: 'The marked part of your pattern is what this note is about' });
+  let at = 0;
+  for (const [s, e] of spans) {
+    if (s < at) continue;
+    pre.append(...pretty(pattern.slice(at, s)), el('mark', {}, ...pretty(pattern.slice(s, e))));
+    at = e;
+  }
+  pre.append(...pretty(pattern.slice(at)));
+  return pre;
+};
 
 const showNotes = (c: Conversion) => {
   const same = state.from === state.to;
   const nodes: Node[] = c.notes.map((n: Note) => {
     const body = el('div', {}, el('p', { textContent: n.message }));
+    if (n.spans?.length) body.append(where(state.pattern, n.spans));
     if (n.example) {
       const e = n.example;
       body.append(el('p', { className: 'ex' }, 'On ', code(e.input), ', ', code(slashed(e.pattern, e.flags, state.from)), ` in ${NAMES[state.from]} and `, code(slashed(e.toPattern, e.toFlags, state.to)), ` in ${NAMES[state.to]} give different results.`));
@@ -185,18 +205,24 @@ const showMatches = async (c: Conversion | null) => {
   verdict.className = 'verdict';
   verdict.replaceChildren();
   if (!c) return void sides.forEach((s) => s.replaceChildren());
-  const engine = (f: Flavour) => (f === 'js' ? "your browser's engine" : 'simulated');
+  const engine = (f: Target) => (f === 'js' ? "your browser's engine" : f === 'java' ? 'not run here' : 'simulated');
   const jobs = [
     { flavour: state.from, pattern: state.pattern as string | null, flags: state.flags, runner: matcherA },
     { flavour: state.to, pattern: c.pattern, flags: c.flags, runner: matcherB },
   ];
-  const replies = await Promise.all(jobs.map((j) => (j.pattern === null ? Promise.resolve({ ok: false, error: 'No converted pattern to run.' } as Reply<Match[]>) : j.runner.run<Match[]>({ kind: 'match', pattern: j.pattern, flags: j.flags, flavour: j.flavour, text }))));
+  const replies = await Promise.all(
+    jobs.map((j) => {
+      if (j.pattern === null) return Promise.resolve({ ok: false, error: 'No converted pattern to run.' } as Reply<Match[]>);
+      if (j.flavour === 'java') return Promise.resolve({ ok: false, error: 'Java patterns are not run in the browser. Paste the converted pattern into Java to compare; the notes above say where it can differ.' } as Reply<Match[]>);
+      return j.runner.run<Match[]>({ kind: 'match', pattern: j.pattern, flags: j.flags, flavour: j.flavour, text });
+    }),
+  );
   if (replies.some((r) => r === null)) return;
   replies.forEach((r, i) => {
     const j = jobs[i]!;
     const side = sides[i]!;
     side.replaceChildren(el('h3', { textContent: NAMES[j.flavour] }), el('p', { className: 'engine', textContent: engine(j.flavour) }));
-    if (!r!.ok) return void side.append(el('p', { className: 'error', textContent: r!.error }));
+    if (!r!.ok) return void side.append(el('p', { className: j.flavour === 'java' && j.pattern !== null ? 'soft' : 'error', textContent: r!.error }));
     const ms = r!.value;
     side.append(highlight(text, ms));
     side.append(ms.length ? table(text, ms) : el('p', { className: 'soft', textContent: 'No match.' }));
@@ -219,7 +245,7 @@ const showMatches = async (c: Conversion | null) => {
       void showMatches(c);
     };
     verdict.append(' The whole pattern gives a different result on ', code(input), b2);
-  } else if (!c.witness && c.notes.some((n) => n.kind === 'differs') && c.pattern !== null) verdict.append(' A quick search found no text on which the whole pattern differs, but the note above still applies.');
+  } else if (!c.witness && state.to !== 'java' && c.notes.some((n) => n.kind === 'differs') && c.pattern !== null) verdict.append(' A quick search found no text on which the whole pattern differs, but the note above still applies.');
 };
 
 const showBacktracking = async () => {
@@ -274,9 +300,11 @@ const update = async () => {
 
 for (const id of ['from', 'to'] as const) {
   const s = $<HTMLSelectElement>(id);
-  s.append(...FLAVOURS.map((f) => el('option', { value: f, textContent: NAMES[f] })));
+  s.append(...(id === 'to' ? TARGETS : FLAVOURS).map((f) => el('option', { value: f, textContent: NAMES[f] })));
   s.onchange = () => {
-    state[id] = s.value as Flavour;
+    if (id === 'from') state.from = s.value as Flavour;
+    else state.to = s.value as Target;
+    $<HTMLButtonElement>('swap').disabled = state.to === 'java';
     if (id === 'from') {
       state.flags = [...state.flags].filter((f) => FLAGS[state.from].some(([x]) => x === f)).join('');
       fillForm();
@@ -298,9 +326,11 @@ for (const id of ['pattern', 'replacement', 'text'] as const) {
   };
 }
 $('swap').onclick = () => {
-  const next: Partial<State> = { from: state.to, to: state.from };
+  const to = state.to;
+  if (to === 'java') return;
+  const next: Partial<State> = { from: to, to: state.from };
   if (current?.pattern != null) Object.assign(next, { pattern: current.pattern, flags: current.flags, replacement: current.replacement ?? '' });
-  else next.flags = [...state.flags].filter((f) => FLAGS[state.to].some(([x]) => x === f)).join('');
+  else next.flags = [...state.flags].filter((f) => FLAGS[to].some(([x]) => x === f)).join('');
   Object.assign(state, next);
   fillForm();
   void update();
