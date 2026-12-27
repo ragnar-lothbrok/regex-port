@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>regex-port documentation</title>
+<meta name="description" content="What regex-port does, who it is for and how its parts fit together.">
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<header>
+  <a class="name" href="index.html">regex-port</a>
+  <nav aria-label="Documentation">
+    <a href="index.html" aria-current="page">Overview</a>
+    <a href="cli.html">Command line</a>
+    <a href="api.html">Library</a>
+    <a href="https://ragnar-lothbrok.github.io/regex-port/">Converter</a>
+    <a href="https://github.com/ragnar-lothbrok/regex-port">Source</a>
+  </nav>
+</header>
+
+<main>
+  <h1>Move a regex to another language without changing what it matches</h1>
+  <p class="lead">regex-port converts a regular expression between JavaScript, Python's <code>re</code> module and PCRE2 (the engine behind PHP, nginx and <code>grep -P</code>), and tells you where the two engines would disagree.</p>
+  <p>
+    <a class="button" href="https://ragnar-lothbrok.github.io/regex-port/">Open the converter</a>
+    <a href="cli.html">Use it from a terminal</a>
+  </p>
+
+  <h2>Why it exists</h2>
+  <p>Most patterns look the same in every language, so people copy them across. Many then mean something slightly different, and nothing reports an error:</p>
+  <div class="table">
+  <table>
+    <thead><tr><th>Pattern</th><th>In Python</th><th>In JavaScript</th></tr></thead>
+    <tbody>
+      <tr><td><code>^[a-z]+\.txt$</code></td><td>Accepts <code>"notes.txt\n"</code></td><td>Rejects it</td></tr>
+      <tr><td><code>\d</code></td><td>Matches <code>٣</code> and other digits</td><td>Matches only <code>0-9</code></td></tr>
+      <tr><td><code>(")?\w+\1</code></td><td>Needs the quote on both sides</td><td>Ignores <code>\1</code> when the quote is missing</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>regex-port reads the pattern by the rules of the language it came from, and writes one that matches the same text in the language it is going to.</p>
+
+  <h2>Who it is for</h2>
+  <ul>
+    <li>Developers who move validation rules between a browser front end and a Python or PHP back end.</li>
+    <li>People who port code from one language to another and want to know which patterns need a second look.</li>
+    <li>Anyone who keeps one pattern in several places, such as an nginx rule and an application check.</li>
+  </ul>
+
+  <h2>What you get back</h2>
+  <p>Every change comes with a note of one of three kinds.</p>
+  <div class="cards">
+    <div class="card"><h3 class="safe">Rewritten safely</h3><p>The text changed so that the meaning could stay the same.</p></div>
+    <div class="card"><h3 class="differs">Behaves differently</h3><p>There is no exact equivalent. You get a small example, and an input on which your own pattern differs when a search finds one.</p></div>
+    <div class="card"><h3 class="cannot">Cannot be converted</h3><p>You get the reason and no pattern, never one that compiles but means something else.</p></div>
+  </div>
+
+  <h2>Main features</h2>
+  <ul>
+    <li>Conversion in all six directions between JavaScript, Python <code>re</code> and PCRE2.</li>
+    <li>Flags are translated too, and the result is printed ready to paste: a JavaScript literal, a <code>re.compile(...)</code> call or a delimited PCRE2 pattern.</li>
+    <li>Replacement strings such as <code>$1</code>, <code>\g&lt;name&gt;</code> and <code>$&amp;</code> can be converted along with the pattern.</li>
+    <li>Sample text can be matched before and after, side by side.</li>
+    <li>A warning for patterns that can take a very long time on some inputs.</li>
+    <li>Invalid patterns are rejected with the position of the problem.</li>
+    <li>Three ways to use it: a <a href="https://ragnar-lothbrok.github.io/regex-port/">web page</a>, a <a href="cli.html">command line tool</a> and a <a href="api.html">library</a>.</li>
+  </ul>
+  <p>The full table of differences it handles is in the <a href="https://github.com/ragnar-lothbrok/regex-port#differences-it-handles">README</a>.</p>
+
+  <h2>How the parts fit</h2>
+  <ol class="flow">
+    <li>Parser for the source language</li>
+    <li>Tree that records meaning</li>
+    <li>Writer for the target language</li>
+    <li>Notes and examples</li>
+  </ol>
+  <ul>
+    <li><strong>Parser.</strong> Each language has its own rules. <code>$</code> in Python and <code>$</code> in JavaScript become different entries in the tree, because they match in different places.</li>
+    <li><strong>Writer.</strong> Writes each entry in the target language. It tries the target with and without Unicode mode and keeps the result with the fewest differences.</li>
+    <li><strong>Simulator.</strong> A small matcher that follows the rules of each engine. It searches for an input on which the two patterns differ, and it shows Python and PCRE2 matches on the web page.</li>
+    <li><strong>Backtracking check.</strong> Done by <a href="https://github.com/makenowjust-labs/recheck">recheck</a>, loaded only when it is needed.</li>
+  </ul>
+  <p>The converter has no runtime dependencies. On the web page everything runs in your browser and nothing you type is sent anywhere.</p>
+
+  <h2>What is simulated</h2>
+  <p>JavaScript matches on the web page come from your browser's own engine. Python and PCRE2 matches, on the page and from <code>--text</code> on the command line, come from the simulator and not from those engines. The project's tests run every pattern of the test corpus on real Python and real PCRE2 and compare the simulator with them.</p>
+
+  <h2>How it is tested</h2>
+  <p>The tests run patterns on Node, on Python and on the PCRE2 library, before and after conversion, and compare every match position and every group. A test fails if a result differs and the conversion did not say so. Details are in the <a href="https://github.com/ragnar-lothbrok/regex-port#how-it-is-tested">README</a>.</p>
+
+  <h2>Limits</h2>
+  <p>Some things are refused with a reason: PCRE2 recursion and control verbs, JavaScript <code>v</code> flag set operations, most <code>\p{...}</code> properties towards Python, and a few more. The list is in the <a href="https://github.com/ragnar-lothbrok/regex-port#known-limits">README</a>. To step through a match, use a debugger such as regex101.</p>
+</main>
+
+<footer>
+  <p>regex-port is open source under the MIT licence. <a href="https://github.com/ragnar-lothbrok/regex-port/blob/main/CONTRIBUTING.md">How to contribute</a>.</p>
+</footer>
+</body>
+</html>

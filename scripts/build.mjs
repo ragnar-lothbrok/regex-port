@@ -8,6 +8,8 @@ await build({ ...common, entryPoints: ['src/index.ts', 'src/backtracking.ts'], o
 await build({ ...common, entryPoints: ['src/cli.ts'], outdir: 'dist', platform: 'node', banner: { js: '#!/usr/bin/env node' } });
 await build({ ...common, entryPoints: ['web/app.ts', 'web/worker.ts'], outdir: 'site', platform: 'browser', minify: true });
 for (const f of ['index.html', 'style.css', 'icon.svg']) cpSync(`web/${f}`, `site/${f}`);
+// The documentation pages are plain files and are served next to the converter, under docs/.
+cpSync('docs', 'site/docs', { recursive: true });
 
 // recheck is bundled, so its licence travels with the output.
 const licence = `This software includes recheck (https://github.com/makenowjust-labs/recheck).\n\n${readFileSync('node_modules/recheck/LICENSE', 'utf8')}`;

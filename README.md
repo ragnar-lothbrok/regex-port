@@ -2,13 +2,29 @@
 
 Convert a regex between JavaScript, Python `re` and PCRE2 (used by PHP, nginx, `grep -P` and others), and see where the behaviour differs.
 
+It is for developers who move validation rules between a browser front end and a Python or PHP back end, who port code from one language to another, or who keep the same pattern in several places.
+
 **Try it in your browser: https://ragnar-lothbrok.github.io/regex-port/**
+
+## Features
+
+- Converts in all six directions between JavaScript, Python `re` and PCRE2, flags included.
+- Says what it changed, in three kinds of note: rewritten safely, behaves differently, cannot be converted.
+- Refuses instead of guessing. It does not return a pattern that compiles but means something else.
+- Shows a small example for each difference and, when a search finds one, an input on which your own pattern differs.
+- Converts replacement strings such as `$1` and `\g<name>` along with the pattern.
+- Matches sample text before and after, side by side.
+- Warns about patterns that can take a very long time on some inputs.
+- Rejects invalid patterns with the position of the problem.
+- Comes as a web page, a command line tool and a library. The converter has no runtime dependencies, and the web page sends nothing anywhere.
+
+More detail is in the documentation pages under [docs/](docs/): an [overview](docs/index.html), the [command line and its JSON output](docs/cli.html) and the [library](docs/api.html). They are plain HTML files that open in a browser as they are.
 
 ## The problem
 
 Most patterns look the same in every language, so people copy them across. Many then mean something slightly different:
 
-- `^\w+@example\.com$` in Python accepts `"sam@example.com\n"`. In JavaScript it does not.
+- `^[a-z]+\.txt$` in Python accepts `"notes.txt\n"`. In JavaScript it does not.
 - `\d` in Python matches `٣`. In JavaScript it matches only `0-9`.
 - `(")?\w+\1` needs the quote on both sides in Python. In JavaScript the `\1` is ignored when the quote is missing.
 
@@ -20,9 +36,14 @@ None of these give an error. regex-port parses the pattern by the rules of the s
 | Behaves differently | There is no exact equivalent. You get a small example and, when a search finds one, an input on which your own pattern gives a different result. |
 | Cannot be converted | You get the reason and no pattern. |
 
+## Requirements
+
+- To use the command line tool or the library: Node 22 or newer. Nothing else.
+- To run the tests: Node 24, `python3` (3.11 or newer) and the PCRE2 library (10.43 or newer). See [How it is tested](#how-it-is-tested).
+
 ## Quick start
 
-Use the [web page](https://ragnar-lothbrok.github.io/regex-port/), or run the command line tool with Node 22 or newer:
+Use the [web page](https://ragnar-lothbrok.github.io/regex-port/), which needs nothing installed, or run the command line tool:
 
 ```sh
 npx github:ragnar-lothbrok/regex-port --from python --to js 'cat$'
@@ -165,7 +186,32 @@ The rules come from the [ECMAScript specification](https://tc39.es/ecma262/#sec-
 
 A test fails if a result differs and the conversion had no "behaves differently" note.
 
-You need `python3` and the PCRE2 library (`brew install pcre2` or `apt install libpcre2-8-0`; 10.43 or newer). Set `PYTHON` or `PCRE2_LIB` to choose other versions.
+- The pages under docs/ are checked against the code: every option and export must be described, and the printed examples must be what the tool prints.
+
+You need `python3` and the PCRE2 library (`brew install pcre2` or `apt install libpcre2-8-0`; 10.43 or newer).
+
+```sh
+npm test                                   # type check, then every suite
+node --test test/convert.test.ts           # one suite; this one needs only Node
+npm run fuzz -- 3000 7                     # 3,000 random patterns per flavour, seed 7
+```
+
+## Configuration
+
+The tool has no configuration file and reads no environment variables. Everything is an option of the command or of `convert()`.
+
+The tests read two environment variables, for running against other engine versions:
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `PYTHON` | The Python to run | `python3` |
+| `PCRE2_LIB` | Path to the PCRE2 8-bit library file | Found by the system's library search, then two usual install paths |
+
+## What is simulated
+
+- JavaScript matches on the web page come from your browser's own engine.
+- Python and PCRE2 matches, on the web page and from `--text`, come from a simulator in this project and not from those engines. The tests compare the simulator with real Python and real PCRE2.
+- The backtracking check is done by recheck, which reads JavaScript only. Other flavours are converted to JavaScript first, so the check is about the converted pattern.
 
 ## Known limits
 
@@ -184,18 +230,42 @@ Good to know:
 - With `i`, JavaScript treats U+0345 (a combining Greek mark) as a letter. This one is not reported.
 - PCRE2 has an optimisation called auto-possessification that is meant to be invisible but changes some results. In 10.49, `/.*\R/` does not match `"1\r"`, and `/ *(?>(?:xy)?) /` does not match two spaces. For PCRE2 patterns the tool follows the documented meaning, and it adds `(*NO_AUTO_POSSESS)` where its own output could be affected.
 - V8 reports empty matches between the two halves of an emoji even with the `u` flag, which the specification does not allow. The tests ignore those.
-- Python and PCRE2 matches shown on the page and by `--text` come from a simulator, not the engines. The tests compare it with the engines too.
 - Patterns are checked for validity by this tool's own parser for Python and PCRE2, and by the running engine for JavaScript. Limits that depend on how an engine was built, such as the size of a compiled pattern, are not checked.
 
 For stepping through a match, use [regex101](https://regex101.com/).
 
+## Project layout
+
+| Path | What is in it |
+| --- | --- |
+| `src/parse.ts` | One parser for the three flavours. It produces a tree that records what each part matches |
+| `src/generate.ts` | Writes the tree in the target flavour and collects the notes |
+| `src/simulate.ts`, `src/witness.ts` | The simulator, and the search for an input on which two patterns differ |
+| `src/charset.ts`, `src/props.ts` | Character lists, case folding and Unicode properties |
+| `src/replacement.ts` | Replacement strings |
+| `src/index.ts`, `src/backtracking.ts`, `src/cli.ts` | The library, the backtracking check and the command line tool |
+| `web/` | The web page |
+| `docs/` | The documentation pages |
+| `test/` | The corpus, the random pattern generator, and the script that runs Python and PCRE2 |
+| `scripts/build.mjs` | Builds `dist/` (library and command line tool) and `site/` (web page and docs) |
+
 ## Development
 
 ```sh
-npm ci          # also builds dist/ and site/
+npm ci          # installs, then builds dist/ and site/
 npm test
 npm run build
 ```
+
+To look at the web page and the documentation locally, serve the built folder and open http://127.0.0.1:4731/ in a browser:
+
+```sh
+python3 -m http.server 4731 --bind 127.0.0.1 --directory site
+```
+
+## Contributing
+
+Bug reports with a pattern that converts wrongly are the most useful contribution. See [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, the tests and what a change needs.
 
 ## Licence
 

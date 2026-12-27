@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Command line: regex-port documentation</title>
+<meta name="description" content="Options, exit codes and JSON output of the regex-port command line tool.">
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<header>
+  <a class="name" href="index.html">regex-port</a>
+  <nav aria-label="Documentation">
+    <a href="index.html">Overview</a>
+    <a href="cli.html" aria-current="page">Command line</a>
+    <a href="api.html">Library</a>
+    <a href="https://ragnar-lothbrok.github.io/regex-port/">Converter</a>
+    <a href="https://github.com/ragnar-lothbrok/regex-port">Source</a>
+  </nav>
+</header>
+
+<main>
+  <h1>Command line</h1>
+  <p class="lead">Convert one pattern, read the notes, and use the exit code in scripts.</p>
+
+  <h2>Run it</h2>
+  <p>You need Node 22 or newer. Without installing anything:</p>
+<pre><code>npx github:ragnar-lothbrok/regex-port --from python --to js 'cat$'</code></pre>
+  <p>The first run asks to fetch the package from GitHub and takes a little longer, because it builds the tool. From a clone, the command is <code>node dist/cli.js</code> after <code>npm ci</code>. The examples below use that form.</p>
+<pre><code>node dist/cli.js --from python --to js '(")?\w+\1' --text '"one" two'</code></pre>
+<pre id="text-example"><code>/(")?[\p{L}\p{N}_]+\1/u
+
+BEHAVES DIFFERENTLY  Group 1 may not have matched when \1 is reached. Python then fails to match, but JavaScript treats the reference as empty and carries on. JavaScript has no way to test for this.
+  For example, on "b": re.compile(r"(a)?\1b") and /(a)?\1b/u give different results.
+
+REWRITTEN SAFELY  \w and \b use a different list of letters in Python and JavaScript. The list from Python was written out.
+
+Your whole pattern gives a different result on "1"
+
+Python matches (simulated): "\"one\""@0
+JavaScript matches (simulated): "\"one\""@0 "two"@6</code></pre>
+
+  <h2>Usage</h2>
+<pre><code>regex-port --from &lt;flavour&gt; --to &lt;flavour&gt; [options] &lt;pattern&gt;</code></pre>
+  <div class="table">
+  <table>
+    <thead><tr><th>Option</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>-f</code>, <code>--from</code></td><td>Source flavour: <code>js</code>, <code>python</code> or <code>pcre2</code>. Required.</td></tr>
+      <tr><td><code>-t</code>, <code>--to</code></td><td>Target flavour, same names. Required.</td></tr>
+      <tr><td><code>-F</code>, <code>--flags</code></td><td>Flags of the source pattern, for example <code>im</code>.</td></tr>
+      <tr><td><code>-r</code>, <code>--replace</code></td><td>A replacement string in the source flavour, converted along with the pattern.</td></tr>
+      <tr><td><code>-x</code>, <code>--text</code></td><td>Sample text. Prints the matches before and after, from the simulator.</td></tr>
+      <tr><td><code>--json</code></td><td>Print the whole result as JSON.</td></tr>
+      <tr><td><code>--no-check</code></td><td>Skip the backtracking check.</td></tr>
+      <tr><td><code>-h</code>, <code>--help</code></td><td>Show the help.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <ul>
+    <li>Other names for the flavours: <code>javascript</code> and <code>ecmascript</code> for <code>js</code>, <code>py</code> for <code>python</code>, <code>pcre</code> and <code>php</code> for <code>pcre2</code>.</li>
+    <li>For JavaScript and PCRE2 you can write <code>/pattern/flags</code> instead of using <code>--flags</code>. If you pass <code>--flags</code>, the slashes are read as part of the pattern.</li>
+    <li>Use <code>-</code> as the pattern to read it from standard input. One newline at the end is dropped.</li>
+    <li>If a pattern starts with a dash, put <code>--</code> before it.</li>
+    <li>Quote the pattern for your shell. Single quotes are the safe choice in sh, bash and zsh.</li>
+  </ul>
+
+  <h2>Flags</h2>
+  <p>Flags are the letters each language uses.</p>
+  <div class="table">
+  <table>
+    <thead><tr><th>Flavour</th><th>Letters</th></tr></thead>
+    <tbody>
+      <tr><td>JavaScript</td><td><code>d</code> <code>g</code> <code>i</code> <code>m</code> <code>s</code> <code>u</code> <code>v</code> <code>y</code></td></tr>
+      <tr><td>Python</td><td><code>i</code> <code>m</code> <code>s</code> <code>x</code> <code>a</code> <code>u</code></td></tr>
+      <tr><td>PCRE2</td><td><code>i</code> <code>m</code> <code>s</code> <code>x</code> <code>n</code>, <code>u</code> (UTF plus Unicode properties), <code>A</code> (anchored), <code>D</code> (dollar matches only at the very end), <code>U</code> (ungreedy), <code>J</code> (duplicate names). These follow PHP's modifiers.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h2>Exit codes</h2>
+  <div class="table">
+  <table>
+    <thead><tr><th>Code</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>0</code></td><td>Converted, same behaviour.</td></tr>
+      <tr><td><code>1</code></td><td>Converted, but something behaves differently.</td></tr>
+      <tr><td><code>2</code></td><td>Cannot be converted.</td></tr>
+      <tr><td><code>3</code></td><td>The pattern is invalid, or the arguments are wrong. The message goes to standard error.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>A pattern that uses something the tool refuses gives exit code 2 even if it is also invalid in another way. The backtracking warning does not change the exit code.</p>
+
+  <h2>JSON output</h2>
+  <p>With <code>--json</code> the result is one JSON object on standard output. The exit code is the same as without it.</p>
+<pre><code>node dist/cli.js -f python -t js '(")?\w+\1' --text '"one" two' --json</code></pre>
+<pre id="json-example"><code>{
+  "from": "python",
+  "to": "js",
+  "pattern": "(\")?[\\p{L}\\p{N}_]+\\1",
+  "flags": "u",
+  "code": "/(\")?[\\p{L}\\p{N}_]+\\1/u",
+  "replacement": null,
+  "notes": [
+    {
+      "kind": "differs",
+      "code": "unset-backreference",
+      "message": "Group 1 may not have matched when \\1 is reached. Python then fails to match, but JavaScript treats the reference as empty and carries on. JavaScript has no way to test for this.",
+      "example": {
+        "pattern": "(a)?\\1b",
+        "flags": "",
+        "input": "b",
+        "toPattern": "(a)?\\1b",
+        "toFlags": "u"
+      }
+    },
+    {
+      "kind": "safe",
+      "code": "word",
+      "message": "\\w and \\b use a different list of letters in Python and JavaScript. The list from Python was written out."
+    }
+  ],
+  "groups": [
+    0,
+    1
+  ],
+  "witness": {
+    "input": "1",
+    "source": [],
+    "target": [
+      [
+        [
+          0,
+          1
+        ],
+        null
+      ]
+    ]
+  },
+  "backtracking": {
+    "status": "ok"
+  },
+  "matches": {
+    "source": [
+      [
+        [
+          0,
+          5
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    ],
+    "target": [
+      [
+        [
+          0,
+          5
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      [
+        [
+          6,
+          9
+        ],
+        null
+      ]
+    ]
+  }
+}</code></pre>
+  <div class="table">
+  <table>
+    <thead><tr><th>Field</th><th>Type</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>from</code>, <code>to</code></td><td>string</td><td><code>js</code>, <code>python</code> or <code>pcre2</code>.</td></tr>
+      <tr><td><code>pattern</code></td><td>string or null</td><td>The converted pattern. Null when it cannot be converted.</td></tr>
+      <tr><td><code>flags</code></td><td>string</td><td>Flags for the converted pattern, in the target's letters.</td></tr>
+      <tr><td><code>code</code></td><td>string or null</td><td>Pattern and flags, ready to paste into the target language.</td></tr>
+      <tr><td><code>replacement</code></td><td>string or null</td><td>The converted replacement string, when <code>--replace</code> was given.</td></tr>
+      <tr><td><code>notes</code></td><td>array</td><td>One entry per change, ordered <code>cannot</code>, <code>differs</code>, <code>safe</code>. See below.</td></tr>
+      <tr><td><code>groups</code></td><td>array of numbers</td><td><code>groups[n]</code> is the number that source group <code>n</code> has in the converted pattern. They differ when helper groups were added.</td></tr>
+      <tr><td><code>witness</code></td><td>object or null</td><td>An input on which your whole pattern gives different results, when a search found one: <code>input</code>, and the matches as <code>source</code> and <code>target</code>.</td></tr>
+      <tr><td><code>backtracking</code></td><td>object or null</td><td>Result of the backtracking check. Null with <code>--no-check</code>. <code>status</code> is <code>ok</code>, <code>warning</code> (with <code>growth</code>, an optional <code>degree</code> and an <code>attack</code> input) or <code>unknown</code> (with a <code>reason</code>).</td></tr>
+      <tr><td><code>matches</code></td><td>object</td><td>Only with <code>--text</code> and a converted pattern: the matches as <code>source</code> and <code>target</code>.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>A note</h3>
+  <div class="table">
+  <table>
+    <thead><tr><th>Field</th><th>Type</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>kind</code></td><td>string</td><td><code>safe</code>, <code>differs</code> or <code>cannot</code>.</td></tr>
+      <tr><td><code>code</code></td><td>string</td><td>A stable name for the kind of change, such as <code>dollar-newline</code>. Use it in scripts; the message text may be reworded.</td></tr>
+      <tr><td><code>message</code></td><td>string</td><td>The explanation, in plain English.</td></tr>
+      <tr><td><code>index</code></td><td>number</td><td>Position in the source pattern, when the note is about one place.</td></tr>
+      <tr><td><code>example</code></td><td>object</td><td>A small pair that shows the difference on its own: <code>pattern</code> and <code>flags</code> in the source flavour, <code>toPattern</code> and <code>toFlags</code> in the target, and the <code>input</code> on which they differ.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>A match</h3>
+  <p>A match is an array. Entry 0 is the whole match and entry <code>n</code> is group <code>n</code>. Each entry is <code>[start, end]</code>, or <code>null</code> for a group that did not take part. Positions are string indexes as JavaScript counts them. For a pattern without Unicode mode, a position can fall inside a character and is then a fraction.</p>
+
+  <h2>When a pattern cannot be converted</h2>
+<pre><code>node dist/cli.js -f pcre2 -t python 'a\Kb'</code></pre>
+<pre id="cannot-example"><code>Cannot be converted to Python.
+
+CANNOT CONVERT  \K moves the start of the match. Use a lookbehind, or a capture group around the part you want.</code></pre>
+  <p>The exit code is 2. With <code>--json</code>, <code>pattern</code> and <code>code</code> are null and the reason is in <code>notes</code>.</p>
+
+  <h2>Slow patterns</h2>
+  <p>Unless you pass <code>--no-check</code>, the tool also looks for patterns that can take a very long time on some inputs and prints a line that starts with <code>WARNING</code>, with an example input. This is a warning, not a guarantee: no warning does not mean that the pattern is safe. The check reads JavaScript, so other flavours are converted first, and a pattern that has no JavaScript form is not checked.</p>
+</main>
+
+<footer>
+  <p>regex-port is open source under the MIT licence. <a href="https://github.com/ragnar-lothbrok/regex-port/blob/main/CONTRIBUTING.md">How to contribute</a>.</p>
+</footer>
+</body>
+</html>
