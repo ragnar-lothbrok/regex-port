@@ -39,6 +39,267 @@ None of these give an error. regex-port parses the pattern by the rules of the s
 | Behaves differently | There is no exact equivalent. You get a small example and, when a search finds one, an input on which your own pattern gives a different result. |
 | Cannot be converted | You get the reason and no pattern. |
 
+## Architecture and design
+
+regex-port is one converter with three ways in: a web page, a command line tool and a library. There is no server and no database. The page runs entirely in the browser, and the command line tool runs entirely on your machine.
+
+### Architecture diagram
+
+```mermaid
+flowchart LR
+  subgraph Browser["Your browser (nothing leaves it)"]
+    Page["Web page: web/index.html and web/app.ts"]
+    Workers["Four web workers: web/worker.ts"]
+    Hash["Address bar: state kept in the URL hash"]
+    Native["The browser's own RegExp engine"]
+    Page -->|"convert, match and check requests"| Workers
+    Workers -->|"results or an error"| Page
+    Page <-->|"reads on load, rewrites on change"| Hash
+    Workers -->|"runs JavaScript patterns"| Native
+  end
+
+  subgraph Machine["Your machine"]
+    CLI["Command line tool: src/cli.ts"]
+    Files["Batch file, standard input and output"]
+    App["Your own code"]
+    CLI <-->|"reads patterns, prints results"| Files
+  end
+
+  subgraph Core["Converter (bundled into each of the above)"]
+    Library["Library entry: src/index.ts"]
+    Parser["Parser: src/parse.ts"]
+    Writer["Writer: src/generate.ts"]
+    Repl["Replacement strings: src/replacement.ts"]
+    Sim["Simulator: src/simulate.ts"]
+    Witness["Difference search: src/witness.ts"]
+    Tables["Character tables: src/charset.ts and src/props.ts"]
+    Check["Backtracking check: src/backtracking.ts"]
+    Recheck["recheck (bundled dependency)"]
+    Library --> Parser
+    Library --> Writer
+    Library --> Repl
+    Library --> Witness
+    Witness --> Sim
+    Writer --> Tables
+    Parser --> Tables
+    Sim --> Tables
+    Check -->|"converts to JavaScript first"| Library
+    Check -->|"loaded on first use"| Recheck
+  end
+
+  Workers --> Library
+  Workers --> Sim
+  Workers --> Check
+  CLI --> Library
+  CLI --> Sim
+  CLI --> Check
+  App --> Library
+  App --> Check
+
+  Pages["GitHub Pages: static files only"]
+  Build["Build script: scripts/build.mjs"]
+  Build -->|"writes site/"| Pages
+  Pages -->|"page, scripts and docs, downloaded once"| Page
+
+  subgraph Tests["Tests only (not part of the tool)"]
+    Harness["Test harness: test/harness.ts"]
+    Py["Python re and PCRE2: test/engines/engines.py"]
+    Java["Java: test/engines/JavaEngine.java"]
+    Harness --> Py
+    Harness --> Java
+  end
+  Harness -->|"compares real engines with"| Library
+```
+
+- **Web page** (`web/index.html`, `web/app.ts`, `web/style.css`): the form, the notes and the match tables. It does no heavy work itself.
+- **Web workers** (`web/worker.ts`): one script, started four times: one converts, two match the sample text (source side and target side) and one runs the backtracking check. Each has a time limit, and the page stops and restarts a worker that runs too long or whose answer is no longer wanted.
+- **Address bar**: the page keeps what you typed in the part of the URL after `#`, so a link reopens the same conversion. That part of a URL is not sent to the web server.
+- **Command line tool** (`src/cli.ts`): reads the options, one pattern or a batch file, calls the library and prints text or JSON.
+- **Library entry** (`src/index.ts`): `convert()`, which ties the parts below together, plus `toCode()` and `underline()`.
+- **Parser** (`src/parse.ts`): one parser for the three source flavours. It checks that the pattern is valid and produces a tree that records what each part matches.
+- **Writer** (`src/generate.ts`, helped by `src/analyse.ts`): writes the tree in the target flavour and collects the notes. Java exists only here, as a target.
+- **Replacement strings** (`src/replacement.ts`): reads a replacement string in the source flavour and writes it in the target one.
+- **Simulator** (`src/simulate.ts`): a small backtracking matcher that follows the rules of JavaScript, Python and PCRE2. It shows Python and PCRE2 matches without those engines being installed.
+- **Difference search** (`src/witness.ts`): runs the source and converted patterns on generated inputs in the simulator and returns one on which they differ.
+- **Character tables** (`src/charset.ts`, `src/props.ts`): what `\w`, `\s`, `\d` and `\p{...}` stand for in each engine, and which letters count as the same when case is ignored.
+- **Backtracking check** (`src/backtracking.ts`): converts the pattern to JavaScript and hands it to recheck, which is bundled and loaded only when the check runs.
+- **Build script** (`scripts/build.mjs`): bundles the library and the command line tool into `dist/`, and the page, the worker and the `docs/` pages into `site/`.
+- **GitHub Pages**: serves the files in `site/`. It only delivers files; it receives no patterns or text.
+- **Tests** (`test/`): the only place where real Python, PCRE2 and Java are run. The tool itself never starts another program.
+
+### Main flows
+
+Converting a pattern on the web page:
+
+```mermaid
+sequenceDiagram
+  actor User
+  participant Page as Web page
+  participant Conv as Converter worker
+  participant Match as Two match workers
+  participant Chk as Check worker
+  User->>Page: Types a pattern, picks source and target
+  Page->>Page: Saves the state in the URL hash
+  Page->>Conv: convert request
+  Conv->>Conv: parse, write, attach examples, search for a difference
+  Conv-->>Page: Conversion, or a syntax error with its position
+  Page-->>User: Converted pattern and notes, with the parts they are about marked
+  Page->>Match: match requests for the source and the converted pattern
+  Match-->>Page: Matches from the browser engine or the simulator
+  Page-->>User: Matches side by side
+  Page->>Chk: check request
+  Chk-->>Page: ok, warning or unknown
+  Page-->>User: Backtracking result
+  Note over Page,Chk: A worker that passes its time limit is stopped and the page says so
+```
+
+Converting a file of patterns on the command line:
+
+```mermaid
+sequenceDiagram
+  actor User
+  participant CLI as Command line tool
+  participant File as Batch file
+  participant Lib as Library
+  participant Chk as Backtracking check
+  User->>CLI: regex-port --from python --to js --batch patterns.txt
+  CLI->>File: Read lines, or a JSON list
+  File-->>CLI: Patterns with optional flags, replacement and name
+  loop Each pattern
+    CLI->>Lib: convert(pattern, options)
+    alt Valid pattern
+      Lib-->>CLI: Conversion with notes
+      CLI->>Chk: checkBacktracking, unless --no-check
+      Chk-->>CLI: ok, warning or unknown
+    else Invalid pattern
+      Lib-->>CLI: RegexSyntaxError
+      CLI->>CLI: Record the row as invalid and go on
+    end
+  end
+  CLI-->>User: One row for each pattern, a summary line, or JSON
+  CLI-->>User: Exit code of the worst row
+```
+
+### Data model
+
+There is no database. Everything is held in memory for the length of one conversion. These are the structures the code passes around:
+
+```mermaid
+classDiagram
+  class Options {
+    from js, python or pcre2
+    to js, python, pcre2 or java
+    flags string
+    replacement string
+    examples boolean
+  }
+  class Parsed {
+    flavour js, python or pcre2
+    node Node
+    groupCount number
+    names map of group name to number
+    unit codepoint, utf16 or byte
+    sticky boolean
+    notes list of Note
+  }
+  class Node {
+    t kind of node
+    span start and end in the source pattern
+  }
+  class SetItem {
+    t range, ranges, esc or prop
+  }
+  class Conversion {
+    pattern string or null
+    flags string
+    code string or null
+    replacement string or null
+    notes list of Note
+    groups list of number
+    witness Witness or null
+  }
+  class Note {
+    kind safe, differs or cannot
+    code string
+    message string
+    index number
+    spans list of start and end
+    example Example
+  }
+  class Example {
+    pattern string
+    flags string
+    toPattern string
+    toFlags string
+    input string
+  }
+  class Witness {
+    input string
+    source list of Match
+    target list of Match
+  }
+  class Match {
+    entries start and end, or null, for the whole match and each group
+  }
+  class Piece {
+    t text, group, before, after or input
+  }
+  class BacktrackingReport {
+    status ok, warning or unknown
+    growth exponential or polynomial
+    degree number
+    attack string
+    reason string
+  }
+  Options --> Parsed : parse reads the pattern
+  Parsed *-- Node : tree
+  Node o-- Node : children
+  Node o-- SetItem : items of a character class
+  Parsed o-- Note : notes from reading
+  Parsed --> Conversion : generate writes it
+  Conversion o-- Note
+  Note o-- Example
+  Conversion o-- Witness
+  Witness o-- Match
+  Options --> Piece : replacement string is split into pieces
+```
+
+- **Node** has one of fifteen kinds: `empty`, `never`, `char`, `set`, `dot`, `assert`, `wordb`, `group`, `atomic`, `look`, `quant`, `backref`, `cond`, `seq` and `alt`. A node says what it matches, so `$` in Python and `$` in JavaScript become `assert` nodes of different kinds (`eosnl` and `eos`).
+- **Note** is the unit of explanation. `code` is a stable name such as `dollar-newline`; `spans` point back into the source pattern.
+- **Match** is a list: entry 0 is the whole match and entry `n` is group `n`.
+
+Where state is kept:
+
+| Place | What is kept | For how long |
+| --- | --- | --- |
+| Memory | The tree, the notes and the result | One call of `convert()` |
+| URL hash on the web page | `from`, `to`, `pattern`, `flags`, `replacement` and `text` | Until the page is closed or the link is shared |
+| Nowhere else | The page uses no cookies, no local storage and no requests after loading | |
+
+Files read and written:
+
+| File | Read or written by | Format |
+| --- | --- | --- |
+| Batch text file, or standard input | Command line tool, read | One pattern on each line; empty lines are skipped |
+| Batch `.json` file | Command line tool, read | A list of strings, or of objects with `pattern` and optional `flags`, `replacement` and `name` |
+| Standard output | Command line tool, written | Text, or JSON with `--json` |
+| `dist/` and `site/` | Build script, written | Bundled JavaScript, type files and the static page |
+
+The tool writes no other files and reads no configuration file.
+
+### Design decisions
+
+- **A tree of meaning, not of syntax.** The parser records what each part matches. The writer then never has to know how the source language spelled it, and adding a target means writing one more output form.
+- **Refuse instead of guess.** When there is no exact form and no honest note to give, the result has no pattern at all. A wrong pattern that compiles is worse than none.
+- **Three kinds of note with stable codes.** Scripts can act on `code` and on the exit code, while the message text stays free to be reworded.
+- **The writer tries more than one flag setting.** For each target it writes the pattern with and without Unicode mode and keeps the one with the fewest differences.
+- **A simulator instead of bundled engines.** It keeps the page small and lets the tool search for an input on which two patterns differ. The cost is that it has to be checked against the real engines, which the tests do.
+- **Heavy work runs in web workers.** A pattern can take very long to match, and a worker can be stopped where the page itself cannot.
+- **State lives in the URL hash.** A conversion can be shared as a link, and the hash is never sent to a server, so sharing does not break the promise that nothing leaves the browser.
+- **The backtracking check is a separate entry.** recheck is much larger than the converter, so it is loaded only when the check is asked for.
+- **Java is a target only.** Writing Java needs the writer alone. Reading it would need Java's rules in the parser and the simulator as well.
+- **No runtime dependencies in the converter.** The library works in a browser, in Node and in a worker without any setup.
+
 ## Requirements
 
 - To use the command line tool or the library: Node 22 or newer. Nothing else.
@@ -344,6 +605,7 @@ For stepping through a match, use [regex101](https://regex101.com/).
 | --- | --- |
 | `src/parse.ts` | One parser for the three flavours. It produces a tree that records what each part matches |
 | `src/generate.ts` | Writes the tree in the target flavour and collects the notes |
+| `src/analyse.ts` | Questions about a tree that the parser, the writer and the simulator share, such as how long a part can be |
 | `src/simulate.ts`, `src/witness.ts` | The simulator, and the search for an input on which two patterns differ |
 | `src/charset.ts`, `src/props.ts` | Character lists, case folding and Unicode properties |
 | `src/replacement.ts` | Replacement strings |

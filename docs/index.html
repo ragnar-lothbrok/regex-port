@@ -85,6 +85,7 @@
     <li><strong>Backtracking check.</strong> Done by <a href="https://github.com/makenowjust-labs/recheck">recheck</a>, loaded only when it is needed.</li>
   </ul>
   <p>The converter has no runtime dependencies. On the web page everything runs in your browser and nothing you type is sent anywhere.</p>
+  <p>The architecture diagram, the main flows and the data model are in the <a href="https://github.com/ragnar-lothbrok/regex-port#architecture-and-design">Architecture and design</a> section of the README.</p>
 
   <h2>What is simulated</h2>
   <p>JavaScript matches on the web page come from your browser's own engine. Python and PCRE2 matches, on the page and from <code>--text</code> on the command line, come from the simulator and not from those engines. Java matches are not simulated or run at all: for Java you get the converted pattern and the notes. The project's tests run every pattern of the test corpus on real Python and real PCRE2 and compare the simulator with them.</p>
