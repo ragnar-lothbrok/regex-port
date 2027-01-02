@@ -4,7 +4,20 @@ import { alwaysSet, canBacktrack, captures, hasCapture, len, mayPreferEmpty, nul
 import { type Range, MAX_CP, closeOver, complement, escContents, firstDifference, itemMatches, jsPropName, normalise, propRegex, variants } from './charset.ts';
 import { javaProp, pcreProp } from './props.ts';
 
-/** A choice of target flags to try. `wide` is JS u, Python Unicode mode, or PCRE2 UTF+UCP. */
+/**
+ * For the regex module. Version 2026.9 reads a negated set that holds an item and its opposite, such as [^\\d\\D],
+ * as "any character", or fails on it. The same set without the ^ is right, so it is written as a lookahead.
+ */
+const splitOpposites = (text: string): string =>
+  text.replace(/\\[^]|\[(\^?)((?:\\[^]|[^\]\\])*)\]/g, (all, neg: string | undefined, items: string | undefined) => {
+    if (!neg) return all;
+    const found = new Set(items!.match(/\\[dDwWsSpP]|\\[^]/g));
+    if (found.has('\\d')) found.add('\\p'); // \d is \p{Nd}
+    if (found.has('\\D')) found.add('\\P');
+    return ['d', 'w', 's', 'p'].some((c) => found.has(`\\${c}`) && found.has(`\\${c.toUpperCase()}`)) ? `(?:(?![${items}])[\\x00-\\U0010FFFF])` : all;
+  });
+
+/** A choice of target flags to try. `wide` is JS u, Python Unicode mode (also for the regex module), or PCRE2 UTF+UCP. */
 type Config = { target: Target; wide: boolean };
 
 /** Whether the i flag has to be on or off for this piece, or null when it makes no difference. */
@@ -29,7 +42,7 @@ export type Generated = {
 /** Thrown when a flag choice cannot express the pattern at all. */
 class WrongConfig extends Error {}
 
-const NAMES: Record<Target, string> = { js: 'JavaScript', python: 'Python', pcre2: 'PCRE2', java: 'Java' };
+const NAMES: Record<Target, string> = { js: 'JavaScript', python: 'Python', pcre2: 'PCRE2', java: 'Java', pyregex: 'Python regex' };
 export const flavourName = (f: Target): string => NAMES[f];
 
 const ch = (cp: number) => String.fromCodePoint(cp);
@@ -42,7 +55,7 @@ export const literal = (cp: number, target: Target, inClass: boolean): string =>
   if (cp === 9) return '\\t';
   if (cp === 12) return '\\f';
   if (cp >= 0x20 && cp < 0x7f) {
-    if (inClass) return '\\]^-['.includes(c) || (target === 'js' && c === '/') || (target === 'python' && '&~|'.includes(c)) || (target === 'java' && c === '&') ? `\\${c}` : c;
+    if (inClass) return '\\]^-['.includes(c) || (target === 'js' && c === '/') || ((target === 'python' || target === 'pyregex') && '&~|'.includes(c)) || (target === 'java' && c === '&') ? `\\${c}` : c;
     return '\\^$.*+?()[]{}|'.includes(c) || (target === 'js' && c === '/') ? `\\${c}` : c;
   }
   if (cp < 0x80) return `\\x${cp.toString(16).toUpperCase().padStart(2, '0')}`;
@@ -84,11 +97,17 @@ class Generator {
     if (cfg.target === 'js') this.usesMultiline = false;
     if (cfg.target === 'java' && !cfg.wide) throw new WrongConfig(); // Java is written one way only
     if (cfg.target === 'python' && !cfg.wide && some(parsed.node, (n) => (n.t === 'set' && n.items.some((x) => x.t === 'esc' && 'dw'.includes(x.k) && x.mode !== 'ascii')) || (n.t === 'wordb' && n.mode !== 'ascii'))) throw new WrongConfig();
+    // In ASCII mode the regex module limits \\p{...} to ASCII as well, and it has no scoped (?u:...) to get out of it.
+    if (cfg.target === 'pyregex' && !cfg.wide && some(parsed.node, (n) => (n.t === 'set' && n.items.some((x) => x.t === 'prop' || (x.t === 'esc' && 'dw'.includes(x.k) && !['ascii', 'jsiu'].includes(x.mode)))) || (n.t === 'wordb' && !['ascii', 'jsiu'].includes(n.mode)))) throw new WrongConfig();
     if (cfg.target === 'js' && !cfg.wide && (this.dots.size || nullable(parsed.node))) throw new WrongConfig();
   }
 
   get js() { return this.target === 'js'; }
   get py() { return this.target === 'python'; }
+  /** Python's third-party regex module. Its syntax is that of re with additions; its lists and lookbehinds are its own. */
+  get rx() { return this.target === 'pyregex'; }
+  /** Targets whose own case rules fit no source, so letters are written out where they differ. */
+  get lists() { return this.java || this.rx; }
   get pcre() { return this.target === 'pcre2'; }
   get java() { return this.target === 'java'; }
   /** After an empty match these engines move on one step; Python and PCRE2 first look for a longer match at the same place. */
@@ -97,6 +116,7 @@ class Generator {
   get fold(): Fold {
     if (this.js) return this.cfg.wide ? 'uni' : 'js';
     if (this.py) return this.cfg.wide ? 'py' : 'ascii';
+    if (this.rx) return this.cfg.wide ? 'pyregex' : 'ascii';
     // Java folds only ASCII letters unless UNICODE_CASE is set, and that flag follows rules of its own.
     return this.java ? 'ascii' : 'uni';
   }
@@ -122,7 +142,9 @@ class Generator {
     this.gen(this.parsed.node, false, new Set());
     this.count = null;
     // Inline modifiers are new in JavaScript, so mixed patterns spell out both cases instead.
-    this.spell = this.js && on > 0 && off > 0;
+    // The regex module (2.5 and 2026.9) can miss a match when part of a choice is in (?i:...), as in (?i:s)|[^A-Za-z]/ on "İ/".
+    const choice = (n: Node) => n.t === 'alt' || n.t === 'cond' || (n.t === 'quant' && n.min === 0);
+    this.spell = on > 0 && off > 0 && (this.js || (this.rx && some(this.parsed.node, choice)));
     this.base = on > 0 && !this.spell && on >= off;
     this.notes.clear();
     this.groupMap = [0];
@@ -154,8 +176,15 @@ class Generator {
     if (this.js) {
       if (this.cfg.wide) flags += 'u';
       if (this.parsed.sticky) flags += 'y';
-    } else if (this.py) {
+    } else if (this.py || this.rx) {
       if (!this.cfg.wide) flags += 'a';
+      if (this.rx) text = splitOpposites(text);
+      if (this.rx && this.parsed.sticky) {
+        this.safe('sticky', `The regex module has no sticky flag. \\G at the start pins every match to the place where the search starts, which is the same thing.`);
+        if (nullable(this.parsed.node))
+          this.note('differs', 'sticky-empty', `Only when you look for all matches: after an empty match, ${NAMES[this.src]} moves on one character and tries again, while a pattern that starts with \\G stops there. The first match is not affected.`, { pattern: 'a?', flags: this.src === 'js' ? 'uy' : 'uA', input: 'b' });
+        text = `\\G${top.prec === 'alt' ? `(?:${text})` : text}`;
+      }
     } else if (this.java) {
       if (some(this.parsed.node, (n) => (n.t === 'dot' && n.excl === 'lf') || (n.t === 'assert' && ['eosnl', 'bolLf', 'bolPcre', 'eolLf'].includes(n.k)))) {
         flags += 'd';
@@ -298,21 +327,25 @@ class Generator {
     const want: readonly number[] = i ? variants(cp, i) : [cp];
     const same = (have: readonly number[]) => have.length === want.length && want.every((c) => have.includes(c));
     if (this.spell && want.length > 1) {
-      this.safe('spelled-out-case', 'Only part of this pattern ignores case. Inline modifiers like (?i:...) are new in JavaScript, so both cases were written out instead.');
+      this.spelledOut();
       return this.leaf(this.cls(this.ranges(want.map((c) => [c, c]))), false);
     }
     const on = variants(cp, this.fold);
     const okOff = same([cp]);
     const okOn = same(on);
     if (okOff || okOn) return this.leaf(text, okOff && okOn ? null : okOn);
-    if (this.java) {
-      this.safe('spelled-out-case', 'Java ignores case for ASCII letters only unless UNICODE_CASE is set, and that flag follows different rules. The letters that count as the same here were written out.');
+    if (this.lists) {
+      this.spelledOut();
       return this.leaf(this.cls(this.ranges(want.map((c) => [c, c]))), false);
     }
     this.srcFold = i;
     const diff = [...on, ...want].find((c) => on.includes(c) !== want.includes(c))!;
     this.foldNote(diff, cp);
     return this.leaf(text, true);
+  }
+
+  spelledOut(): void {
+    this.safe('spelled-out-case', this.js ? 'Only part of this pattern ignores case. Inline modifiers like (?i:...) are new in JavaScript, so both cases were written out instead.' : this.java ? 'Java ignores case for ASCII letters only unless UNICODE_CASE is set, and that flag follows different rules. The letters that count as the same here were written out.' : 'The regex module has its own list of letters that count as the same when case is ignored (for example "i" and "İ"). The letters that count as the same here were written out.');
   }
 
   // --- character sets ---
@@ -329,6 +362,7 @@ class Generator {
       } else if (it.k === 'w') ok = this.cfg.wide && iOn ? m === 'jsiu' : m === 'ascii';
       else ok = it.k === 's' && m === 'js';
     } else if (this.py) ok = 'dws'.includes(it.k) && (this.cfg.wide ? m === 'uni' || m === 'py' : m === 'ascii');
+    else if (this.rx) ok = this.cfg.wide ? it.k === 'd' && m !== 'ascii' : 'dws'.includes(it.k) && m === 'ascii';
     else if (this.java) ok = it.k === 'h' || it.k === 'v' || m === 'ascii';
     else ok = it.k === 'h' || it.k === 'v' || (this.cfg.wide ? m === 'uni' || m === 'pcre' : m === 'ascii');
     return ok ? `\\${letter}` : null;
@@ -390,13 +424,16 @@ class Generator {
           if (rs) {
             this.safe('property-expanded', `Python's re has no \\p{...}. \\p{${jsPropName(it.prop)}} is a short list, so its characters were written out (Unicode ${(globalThis as { process?: { versions?: { unicode?: string } } }).process?.versions?.unicode ?? 'data from your browser'}).`);
             raw.push(...(it.neg ? complement(rs) : rs));
-          } else this.note('cannot', 'property', `Python's re has no \\p{...}, and \\p{${jsPropName(it.prop)}} is too long to write out. The third-party "regex" module supports it.`);
+          } else this.note('cannot', 'property', `Python's re has no \\p{...}, and \\p{${jsPropName(it.prop)}} is too long to write out. The third-party regex module supports it: convert to pyregex instead.`);
         }
       } else if (this.js) {
         if (!this.cfg.wide) throw new WrongConfig();
         if (!propRegex(it.prop)) this.note('cannot', 'property', `This JavaScript engine does not know \\p{${jsPropName(it.prop)}}.`);
         fixed.push(it);
         inline.push(prop(jsPropName(it.prop), it.neg));
+      } else if (this.rx) {
+        fixed.push(it);
+        inline.push(prop(it.prop.kind === 'sc' || it.prop.kind === 'scx' ? `${it.prop.kind}=${it.prop.value}` : it.prop.value, it.neg));
       } else if (this.java) {
         const name = javaProp(it.prop);
         if (name === null) this.note('cannot', 'property', `Java has no property named ${jsPropName(it.prop)}.`);
@@ -465,8 +502,8 @@ class Generator {
     let members: string;
     const litText = (rs: SetItem[]) => rs.map((r) => (r.t === 'range' ? this.ranges([[r.lo, r.hi]]) : '')).join('');
     if (!okOff && (bad !== null || this.spell)) {
-      if (this.spell || this.java || offPlan.raw.length || escs.length) {
-        if (this.java) this.safe('spelled-out-case', 'Java ignores case for ASCII letters only unless UNICODE_CASE is set, and that flag follows different rules. The letters that count as the same here were written out.');
+      if (this.spell || this.lists || offPlan.raw.length || escs.length) {
+        if (this.lists) this.spelledOut();
         use = offPlan;
         need = false;
         members = this.ranges(wantLits);
@@ -521,15 +558,15 @@ class Generator {
       case 'bos': return this.leaf(m ? '\\A' : '^');
       case 'eos':
         if (this.js) return this.leaf('$');
-        this.safe('dollar-newline', `"$" in ${T} also matches just before a final newline. ${this.py ? '\\Z' : '\\z'} matches only at the very end, which is what this pattern asks for.`);
-        return this.leaf(this.py ? '\\Z' : '\\z');
+        this.safe('dollar-newline', `"$" in ${T} also matches just before a final newline. ${this.py || this.rx ? '\\Z' : '\\z'} matches only at the very end, which is what this pattern asks for.`);
+        return this.leaf(this.py || this.rx ? '\\Z' : '\\z');
       case 'eosnl':
         if (this.js) {
           this.safe('dollar-newline', `"$" in ${NAMES[this.src]} also matches just before a final newline, so "cat$" finds "cat" in "cat\\n". JavaScript's $ does not, so it was written as (?=\\n?$).`);
           return this.leaf('(?=\\n?$)');
         }
         if (!m) return this.leaf('$');
-        return this.leaf(this.py ? '(?=\\n?\\Z)' : '\\Z');
+        return this.leaf(this.py || this.rx ? '(?=\\n?\\Z)' : '\\Z');
       case 'bolLf':
       case 'bolPcre': {
         const strict = k === 'bolPcre' && !follow;
@@ -579,6 +616,12 @@ class Generator {
         this.set([it], false, null); // adds the note about \w
         return this.leaf(body);
       }
+    } else if (this.rx) {
+      if (this.nativeEsc(it, false)) {
+        if (neg) this.safe('non-boundary', 'Before Python 3.14, \\B did not match in an empty string. (?!\\b) behaves the same in every version.');
+        return this.leaf(neg ? '(?!\\b)' : '\\b');
+      }
+      this.safe('word-boundary', 'The regex module\'s \\b counts accent marks and a few other characters as part of a word. It was written as lookarounds that use the list of the source.');
     } else if (this.java) this.safe('word-boundary', 'Java\'s \\b treats an accent mark after a letter as part of the word, and before Java 19 it also counted letters outside ASCII. It was written as lookarounds, which mean the same in every Java version.');
     else if (this.js && this.cfg.wide && (mode === 'ascii' || mode === 'jsiu')) return this.leaf(plain, this.parsed.node && this.anyFold ? mode === 'jsiu' : null);
     else if (this.nativeEsc(it, false)) return this.leaf(plain);
@@ -587,7 +630,7 @@ class Generator {
     // Next to a character that is certainly part of a word, one side of the test is already known.
     const wordAfter = wordEdge(beside?.after, it, true);
     const wordBefore = wordEdge(beside?.before, it, false);
-    if (this.java && wordAfter !== wordBefore) return this.leaf(wordAfter ? `(?<${neg ? '=' : '!'}${w.text})` : `(?${neg ? '=' : '!'}${w.text})`, w.need);
+    if (this.lists && wordAfter !== wordBefore) return this.leaf(wordAfter ? `(?<${neg ? '=' : '!'}${w.text})` : `(?${neg ? '=' : '!'}${w.text})`, w.need);
     const [a, b] = neg ? ['=', '!'] : ['!', '='];
     return this.leaf(`(?:(?<=${w.text})(?${a}${w.text})|(?<!${w.text})(?${b}${w.text}))`, w.need);
   }
@@ -602,7 +645,7 @@ class Generator {
     let open = '(';
     if (n.name !== null) {
       const name = this.outName(n.name);
-      open = this.py ? `(?P<${name}>` : `(?<${name}>`;
+      open = this.py || this.rx ? `(?P<${name}>` : `(?<${name}>`;
     }
     const b = this.gen(n.body, follow, set);
     return { text: `${open}${b.text})`, prec: 'atom', need: b.need };
@@ -611,7 +654,7 @@ class Generator {
   outName(name: string): string {
     const known = this.names.get(name);
     if (known) return known;
-    const ok = this.java ? /^[A-Za-z][A-Za-z0-9]*$/.test(name) : this.py ? /^[\p{XID_Start}_]\p{XID_Continue}*$/u.test(name) && name.normalize('NFKC') === name : this.pcre ? /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) && name.length <= 32 : /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(name);
+    const ok = this.java ? /^[A-Za-z][A-Za-z0-9]*$/.test(name) : this.py || this.rx ? /^[\p{XID_Start}_]\p{XID_Continue}*$/u.test(name) && name.normalize('NFKC') === name : this.pcre ? /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) && name.length <= 32 : /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(name);
     let out = name;
     if (!ok) {
       out = this.java ? name.replace(/[^A-Za-z0-9]/g, '').replace(/^(?![A-Za-z])/, 'g') : name.replace(/[^A-Za-z0-9_]/g, '_').replace(/^(?=\d)/, '_').slice(0, 28) || '_';
@@ -640,7 +683,7 @@ class Generator {
     if (this.pcre && (n.min > 65535 || (n.max !== Infinity && n.max > 65535))) this.note('cannot', 'repeat-limit', 'PCRE2 does not allow a repeat count above 65535.');
     this.loopNotes(n);
     // Python and Java run each pass of a possessive loop on its own; an atomic group around a plain loop does not.
-    if (n.kind === 'possessive' && (this.py || this.java) && n.body.t !== 'atomic' && canBacktrack(n.body)) return this.atomic({ ...n, kind: 'greedy' }, set);
+    if (n.kind === 'possessive' && (this.py || this.java || this.rx) && n.body.t !== 'atomic' && canBacktrack(n.body)) return this.atomic({ ...n, kind: 'greedy' }, set);
     const b = this.gen(n.body, follow && n.min > 0 && n.max === 1, set);
     if (n.max === 1 && n.min === 1 && n.kind !== 'possessive') return b;
     const zero = len(n.body).max === 0;
@@ -654,10 +697,12 @@ class Generator {
   loopNotes(n: Extract<Node, { t: 'quant' }>): void {
     const other = this.src === 'js' ? NAMES[this.target] : NAMES[this.src];
     const u = this.src === 'pcre2' ? 'u' : '';
+    if (this.rx && n.max > 1 && canBacktrack(n.body) && captures(n.body).some((g) => some(this.parsed.node, (x) => x.t === 'backref' && x.n === g)))
+      this.note('differs', 'loop-backreference', 'The regex module takes a shortcut when a group in a loop is used by a backreference. When the loop can split the text in more than one way, it can miss a match or report a shorter one.', { pattern: '(\\w+)*\\1', flags: u, input: 'abccccd' });
     if (this.java && n.max > 1 && nullable(n.body) && len(n.body).max > 0)
       this.note('differs', 'empty-loops', `The part being repeated can match an empty string. Java leaves the loop as soon as one pass matches nothing, even when more passes are required, while ${NAMES[this.src]} carries on. Matches or groups can differ.`, { pattern: '(?:a|^){2}b', flags: u, input: 'ab' });
     if (!this.crossJs) {
-      if (n.max > 1 && mayPreferEmpty(n.body))
+      if (n.max > 1 && mayPreferEmpty(n.body) && !(this.rx && this.src === 'python')) // re and regex agree here
         this.note('differs', 'empty-loops', `The part being repeated can match an empty string. ${NAMES[this.src]} and ${NAMES[this.target]} stop such loops at different moments, so matches or groups can differ.`, { pattern: '(|1){0,2}-', flags: u, input: '1-' });
       return;
     }
@@ -673,9 +718,9 @@ class Generator {
   backref(n: Extract<Node, { t: 'backref' }>, set: Set<number>): Out {
     const no = this.groupMap[n.n]!;
     const name = [...this.parsed.names].find(([, g]) => g === n.n)?.[0];
-    const text = name === undefined ? `\\${no}` : this.py ? `(?P=${this.outName(name)})` : `\\k<${this.outName(name)}>`;
+    const text = name === undefined ? `\\${no}` : this.py || this.rx ? `(?P=${this.outName(name)})` : `\\k<${this.outName(name)}>`;
     let need: Need = null;
-    if (this.spell && n.i !== null) this.note('cannot', 'mixed-case-backreference', 'A backreference that ignores case inside a pattern that is otherwise case sensitive needs inline modifiers, and JavaScript engines do not handle those reliably yet.');
+    if (this.js && this.spell && n.i !== null) this.note('cannot', 'mixed-case-backreference', 'A backreference that ignores case inside a pattern that is otherwise case sensitive needs inline modifiers, and JavaScript engines do not handle those reliably yet.');
     const kind = textKind(this.bodies.get(n.n) ?? { t: 'dot', excl: 'none' });
     if (kind !== 'caseless') {
       if (n.i === null) need = false;
@@ -725,15 +770,17 @@ class Generator {
       return { text: `(?${n.neg ? '!' : '='}${b.text})`, prec: 'atom', need: b.need };
     }
     const body = n.body;
-    if (this.crossJs) {
+    // JavaScript and the regex module match lookbehinds from right to left, the others from left to right.
+    const back = (f: Target) => f === 'js' || f === 'pyregex';
+    if (back(this.src) !== back(this.target)) {
       const loose = some(body, (x) => x.t === 'backref' || x.t === 'cond' || (x.t === 'atomic' && canBacktrack(x.body)) || (x.t === 'quant' && x.kind === 'possessive' && canBacktrack({ ...x, kind: 'greedy' })) || (x.t === 'quant' && hasCapture(x.body)));
       const uneven = hasCapture(body) && some(body, (x) => len(x).min !== len(x).max);
       if (loose || uneven)
-        this.note('cannot', 'lookbehind-direction', 'JavaScript matches lookbehinds from right to left and the others from left to right. With groups, backreferences or atomic parts inside, the results would not be the same.');
+        this.note('cannot', 'lookbehind-direction', `${NAMES[back(this.src) ? this.src : this.target]} matches lookbehinds from right to left and ${NAMES[back(this.src) ? this.target : this.src]} from left to right. With groups, backreferences or atomic parts inside, the results would not be the same.`);
     }
     const open = `(?<${n.neg ? '!' : '='}`;
     const make = (b: Out): Out => ({ text: `${open}${b.text})`, prec: 'atom', need: b.need });
-    if (this.js) return make(this.gen(body, false, set));
+    if (this.js || this.rx) return make(this.gen(body, false, set));
 
     const groups = this.bodies;
     if (this.java) {
@@ -763,7 +810,7 @@ class Generator {
     const fixed = parts.every((p) => width(p).min === width(p).max);
     if (this.py) {
       if (!fixed || hasCapture(body)) {
-        this.note('cannot', 'lookbehind-width', 'Python needs every lookbehind to have a fixed length, and this one can vary. The third-party "regex" module allows it.');
+        this.note('cannot', 'lookbehind-width', 'Python needs every lookbehind to have a fixed length, and this one can vary. The third-party regex module allows it: convert to pyregex instead.');
         return this.leaf('');
       }
       this.safe('lookbehind-split', 'Python needs every lookbehind to have a fixed length, so the alternatives were split into one lookbehind each.');

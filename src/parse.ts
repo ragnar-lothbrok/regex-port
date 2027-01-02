@@ -965,6 +965,7 @@ class Parser {
           break;
         }
         first = false;
+        const from = this.pos;
         const lo = member()!;
         skipQuote();
         if (quoting || this.peek() !== '-') {
@@ -986,10 +987,10 @@ class Parser {
         }
         const hi = member()!;
         if (lo.t !== 'range' || hi.t !== 'range') {
-          if (!this.js || this.jsU) this.fail('Invalid range in character class', dash);
+          if (!this.js || this.jsU) this.fail('Invalid range in character class', from);
           items.push(lo, range(0x2d), hi);
         } else {
-          if (lo.lo > hi.lo) this.fail('Range out of order in character class', dash);
+          if (lo.lo > hi.lo) this.fail('Range out of order in character class', from);
           items.push(range(lo.lo, hi.lo));
         }
       }

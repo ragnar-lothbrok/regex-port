@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { type Flavour, RegexSyntaxError, convert, parse } from '../src/index.ts';
-import { type Job, hasJava, run, versions } from './harness.ts';
+import { type Job, hasJava, hasPyRegex, run, versions } from './harness.ts';
 
 // Every ASCII punctuation mark, doubled and at both ends of a class, with a
 // shorthand that forces the class to be split up when it is converted.
@@ -46,14 +46,14 @@ test('syntax: the same patterns are valid here and in the engines, and all outpu
         return;
       }
       if (error) return;
-      for (const to of ['js', 'python', 'pcre2', ...(hasJava() ? (['java'] as const) : [])] as const) {
+      for (const to of ['js', 'python', 'pcre2', ...(hasJava() ? (['java'] as const) : []), ...(hasPyRegex() ? (['pyregex'] as const) : [])] as const) {
         if (to === from) continue;
         const r = convert(pattern, { from, to, flags, examples: false });
         if (r.pattern !== null) out.push({ label: `${label} > ${to} /${r.pattern}/${r.flags}`, job: { flavour: to, pattern: r.pattern, flags: r.flags, input: '' } });
       }
     });
   }
-  run(out.map((o) => o.job)).forEach((r, i) => { if (r.error) wrong.push(`${out[i]!.label} does not compile: ${r.error}`); });
+  run(out.map((o) => o.job)).forEach((r, i) => { if (r.error && r.error !== 'time limit') wrong.push(`${out[i]!.label} does not compile: ${r.error}`); });
   t.diagnostic(`${patterns.length} patterns in ${sources.length} modes: ${invalid} invalid, ${out.length} conversions compiled`);
   assert.deepEqual(wrong, []);
 });

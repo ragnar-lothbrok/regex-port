@@ -1,7 +1,7 @@
-"""Runs patterns on Python's re module or on PCRE2 (through ctypes).
+"""Runs patterns on Python's re module, on the third-party regex module, or on PCRE2 (through ctypes).
 
 Reads one JSON array of jobs from the file given as argument and writes one JSON array of results.
-Job:    {"engine": "python"|"pcre2", "pattern": str, "flags": str, "input": str, "replacement"?: str}
+Job:    {"engine": "python"|"pyregex"|"pcre2", "pattern": str, "flags": str, "input": str, "replacement"?: str}
 Result: {"matches": [[[start, end] | null, ...groups], ...]} | {"output": str} | {"error": str}
 Offsets are code point offsets into the input.
 """
@@ -14,10 +14,13 @@ import signal
 import sys
 import warnings
 
+try:
+    import regex
+except ImportError:
+    regex = None
+
 warnings.simplefilter("ignore")
 sys.setrecursionlimit(10000)
-
-PY_FLAGS = {"i": re.I, "m": re.M, "s": re.S, "x": re.X, "a": re.A, "u": re.U}
 
 
 def on_alarm(*_):
@@ -37,17 +40,20 @@ def run_python(job):
 
 
 def python_matches(job):
+    mod = regex if job["engine"] == "pyregex" else re
     flags = 0
     for f in job["flags"]:
-        flags |= PY_FLAGS[f]
+        flags |= getattr(mod, f.upper())
     try:
-        rx = re.compile(job["pattern"], flags)
-    except (re.error, ValueError, OverflowError, RecursionError, Warning) as e:
+        rx = mod.compile(job["pattern"], flags)
+    except (mod.error, ValueError, OverflowError, RecursionError, Warning) as e:
         return {"error": str(e)}
+    except AttributeError as e:  # a mistake inside the regex module, which shows up as a pattern that does not compile
+        return {"error": f"internal error: {e}"}
     if "replacement" in job:
         try:
             return {"output": rx.sub(job["replacement"], job["input"])}
-        except (re.error, IndexError) as e:
+        except (mod.error, IndexError) as e:
             return {"error": str(e)}
     out = []
     for m in rx.finditer(job["input"]):
@@ -178,5 +184,5 @@ if __name__ == "__main__":
     else:
         with open(sys.argv[1], "rb") as f:
             jobs = json.loads(f.read().decode("utf-8", "surrogatepass"))
-        res = [run_python(j) if j["engine"] == "python" else run_pcre(j) for j in jobs]
+        res = [run_python(j) if j["engine"] != "pcre2" else run_pcre(j) for j in jobs]
         sys.stdout.write(json.dumps(res))

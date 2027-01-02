@@ -1,7 +1,7 @@
 {
   "name": "regex-port",
   "version": "0.1.0",
-  "description": "Convert a regex between JavaScript, Python re and PCRE2, and see where the behaviour differs.",
+  "description": "Convert a regex between JavaScript, Python re and PCRE2, or to Java and Python's regex module, and see where the behaviour differs.",
   "type": "module",
   "license": "MIT",
   "author": "Raghunandan Gupta",
@@ -42,6 +42,7 @@
     "typecheck": "tsc -p tsconfig.web.json",
     "test": "npm run typecheck && node --test test/*.test.ts",
     "fuzz": "node test/fuzz.ts",
+    "diagrams": "node scripts/diagrams.mjs",
     "prepare": "npm run build"
   },
   "devDependencies": {

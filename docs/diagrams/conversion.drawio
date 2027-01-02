@@ -1,0 +1,24 @@
+<mxfile host="app.diagrams.net">
+<diagram id="conversion" name="What happens to one pattern">
+<mxGraphModel dx="0" dy="0" grid="1" gridSize="10" page="1" pageWidth="1100" pageHeight="330" math="0" shadow="0">
+<root>
+<mxCell id="0"/>
+<mxCell id="1" parent="0"/>
+<mxCell id="n1" value="What happens to one pattern: Python  cat$  to JavaScript" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=17;fontStyle=1;fontColor=#1f2937;" vertex="1" parent="1"><mxGeometry x="20" y="10" width="700" height="28" as="geometry"/></mxCell>
+<mxCell id="n2" value="&lt;b&gt;1. Read&lt;/b&gt;&lt;br&gt;Parser checks the pattern&lt;br&gt;by the rules of Python" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fontColor=#1f2937;fillColor=#dbeafe;strokeColor=#3b82f6;" vertex="1" parent="1"><mxGeometry x="20" y="70" width="220" height="80" as="geometry"/></mxCell>
+<mxCell id="n3" value="&lt;b&gt;2. Tree of meaning&lt;/b&gt;&lt;br&gt;&quot;end of the text, or&lt;br&gt;before one final newline&quot;" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fontColor=#1f2937;fillColor=#fef3c7;strokeColor=#d97706;" vertex="1" parent="1"><mxGeometry x="290" y="70" width="220" height="80" as="geometry"/></mxCell>
+<mxCell id="n4" value="&lt;b&gt;3. Write&lt;/b&gt;&lt;br&gt;Writer tries each flag choice&lt;br&gt;and keeps the best one" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fontColor=#1f2937;fillColor=#dbeafe;strokeColor=#3b82f6;" vertex="1" parent="1"><mxGeometry x="560" y="70" width="220" height="80" as="geometry"/></mxCell>
+<mxCell id="n5" value="&lt;b&gt;4. Result&lt;/b&gt;&lt;br&gt;/cat(?=\n?$)/u&lt;br&gt;plus one note" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fontColor=#1f2937;fillColor=#dcfce7;strokeColor=#16a34a;" vertex="1" parent="1"><mxGeometry x="830" y="70" width="220" height="80" as="geometry"/></mxCell>
+<mxCell id="n6" value="" style="endArrow=block;endFill=1;html=1;rounded=0;fontSize=11;fontColor=#374151;strokeColor=#4b5563;edgeStyle=none;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="n2" target="n3"><mxGeometry relative="1" as="geometry"><mxPoint x="0" y="-9" as="offset"/></mxGeometry></mxCell>
+<mxCell id="n7" value="" style="endArrow=block;endFill=1;html=1;rounded=0;fontSize=11;fontColor=#374151;strokeColor=#4b5563;edgeStyle=none;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="n3" target="n4"><mxGeometry relative="1" as="geometry"><mxPoint x="0" y="-9" as="offset"/></mxGeometry></mxCell>
+<mxCell id="n8" value="" style="endArrow=block;endFill=1;html=1;rounded=0;fontSize=11;fontColor=#374151;strokeColor=#4b5563;edgeStyle=none;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="n4" target="n5"><mxGeometry relative="1" as="geometry"><mxPoint x="0" y="-9" as="offset"/></mxGeometry></mxCell>
+<mxCell id="n9" value="&lt;b&gt;Invalid pattern:&lt;/b&gt;&lt;br&gt;RegexSyntaxError with a position" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fontColor=#1f2937;fillColor=#f3f4f6;strokeColor=#6b7280;" vertex="1" parent="1"><mxGeometry x="20" y="220" width="220" height="56" as="geometry"/></mxCell>
+<mxCell id="n10" value="&lt;b&gt;No exact form in the target:&lt;/b&gt;&lt;br&gt;&quot;cannot&quot; note and no pattern" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fontColor=#1f2937;fillColor=#f3f4f6;strokeColor=#6b7280;" vertex="1" parent="1"><mxGeometry x="560" y="220" width="220" height="56" as="geometry"/></mxCell>
+<mxCell id="n11" value="&lt;b&gt;Behaves differently somewhere:&lt;/b&gt;&lt;br&gt;search for an input that shows it" style="rounded=1;whiteSpace=wrap;html=1;fontSize=12;fontColor=#1f2937;fillColor=#ede9fe;strokeColor=#7c3aed;" vertex="1" parent="1"><mxGeometry x="830" y="220" width="220" height="56" as="geometry"/></mxCell>
+<mxCell id="n12" value="" style="endArrow=block;endFill=1;html=1;rounded=0;fontSize=11;fontColor=#374151;strokeColor=#4b5563;edgeStyle=none;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="n2" target="n9"><mxGeometry relative="1" as="geometry"><mxPoint x="0" y="-9" as="offset"/></mxGeometry></mxCell>
+<mxCell id="n13" value="" style="endArrow=block;endFill=1;html=1;rounded=0;fontSize=11;fontColor=#374151;strokeColor=#4b5563;edgeStyle=none;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="n4" target="n10"><mxGeometry relative="1" as="geometry"><mxPoint x="0" y="-9" as="offset"/></mxGeometry></mxCell>
+<mxCell id="n14" value="" style="endArrow=block;endFill=1;html=1;rounded=0;fontSize=11;fontColor=#374151;strokeColor=#4b5563;edgeStyle=none;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;" edge="1" parent="1" source="n5" target="n11"><mxGeometry relative="1" as="geometry"><mxPoint x="0" y="-9" as="offset"/></mxGeometry></mxCell>
+</root>
+</mxGraphModel>
+</diagram>
+</mxfile>

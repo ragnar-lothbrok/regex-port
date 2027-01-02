@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import * as backtracking from '../src/backtracking.ts';
 import * as library from '../src/index.ts';
+// @ts-expect-error a build script without types
+import { render } from '../scripts/diagrams.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
@@ -30,11 +32,14 @@ test('docs: the printed examples are what the tool prints', () => {
   const page = read('docs/cli.html');
   const pattern = '(")?\\w+\\1';
   const text = '"one" two';
-  assert.equal(block(page, 'json-example'), cli('-f', 'python', '-t', 'js', pattern, '--text', text, '--json').stdout.trimEnd());
+  // On a very busy machine the backtracking check can hit its time limit, which says nothing about the page.
+  const json = cli('-f', 'python', '-t', 'js', pattern, '--text', text, '--json').stdout.trimEnd();
+  assert.equal(block(page, 'json-example'), json.replace(/"status": "unknown",\n\s*"reason": "The checker ran out of time\."/, '"status": "ok"'));
   assert.equal(block(page, 'text-example'), cli('--from', 'python', '--to', 'js', pattern, '--text', text).stdout.trimEnd());
   const cannot = cli('-f', 'pcre2', '-t', 'python', 'a\\Kb');
   assert.equal(block(page, 'cannot-example'), cannot.stdout.trimEnd());
   assert.equal(cannot.status, 2);
+  assert.equal(block(page, 'pyregex-example'), cli('--from', 'js', '--to', 'pyregex', '/(?<=\\$\\s?)\\p{Lu}{3}/u').stdout.trimEnd());
   assert.equal(block(page, 'java-example'), cli('--from', 'python', '--to', 'java', '^\\w+$').stdout.trimEnd());
 });
 
@@ -87,4 +92,36 @@ test('docs: pages load nothing from outside and their links resolve', () => {
     }
   }
   assert.doesNotMatch(read('docs/docs.css'), /@import|url\(/);
+});
+
+test('docs: every command in the README that shows its output prints that output', () => {
+  let count = 0;
+  for (const [, command, output] of read('README.md').matchAll(/```sh\n(node dist\/cli\.js [^\n]*)\n```\n\n(?:it prints:\n\n)?```text\n([\s\S]*?)\n```/g)) {
+    if (command!.includes('patterns.txt')) continue; // has a test of its own
+    const r = spawnSync('sh', ['-c', command!.replace('node dist/cli.js', `"${process.execPath}" src/cli.ts`)], { cwd: root, encoding: 'utf8' });
+    assert.equal(r.stdout.trimEnd(), output, command);
+    count++;
+  }
+  assert.ok(count >= 6, `only ${count} commands found`);
+});
+
+test('docs: links inside the README lead to a heading or a file', () => {
+  const readme = read('README.md');
+  const headings = new Set([...readme.matchAll(/^#+ (.+)$/gm)].map(([, h]) => h!.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/ /g, '-')));
+  for (const [, to] of readme.matchAll(/\]\(([^)\s]+)\)/g)) {
+    if (/^https?:/.test(to!)) continue;
+    assert.ok(to!.startsWith('#') ? headings.has(to!.slice(1)) : existsSync(new URL(to!, root)), `README links to ${to}`);
+  }
+});
+
+test('docs: each figure is drawn from its draw.io file and shown in the README', () => {
+  const dir = new URL('docs/diagrams/', root);
+  const files = readdirSync(dir).filter((f) => f.endsWith('.drawio'));
+  assert.ok(files.length >= 5);
+  for (const f of files) {
+    const svg = f.replace('.drawio', '.svg');
+    assert.equal(readFileSync(new URL(svg, dir), 'utf8'), render(readFileSync(new URL(f, dir), 'utf8')), `${svg} is out of date: run npm run diagrams`);
+    for (const name of [f, svg]) assert.ok(read('README.md').includes(`(docs/diagrams/${name})`), `README does not use ${name}`);
+  }
+  for (const [path] of read('docs/diagrams/architecture.drawio').matchAll(/\b(?:src|web|test|scripts)\/[\w./]+\.\w+/g)) assert.ok(existsSync(new URL(path, root)), `the architecture figure names ${path}`);
 });

@@ -7,15 +7,16 @@ import { type Node, type Parsed, type SetItem } from './ast.ts';
 import { captures, len } from './analyse.ts';
 import { itemMatches, variants } from './charset.ts';
 
-export type Span = [number, number] | null;
+/** Where a match or a group lies in the text, or null for a group that did not take part. */
+export type Extent = [number, number] | null;
 /** One match: the whole match first, then each group. Offsets are string indexes. */
-export type Match = Span[];
+export type Match = Extent[];
 
 export class StepLimit extends Error {}
 /** The pattern uses something the simulator does not know, such as recursion. */
 export class NotSimulated extends Error {}
 
-type Caps = readonly Span[];
+type Caps = readonly Extent[];
 type K = (pos: number, caps: Caps) => Caps | null;
 
 const WORD_ASCII = (cp: number) => (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || cp === 95 || (cp >= 97 && cp <= 122);
@@ -255,7 +256,7 @@ class Matcher {
   }
 
   at(pos: number, notEmpty: boolean): Caps | null {
-    const start: Span[] = Array.from({ length: this.parsed.groupCount + 1 }, () => null);
+    const start: Extent[] = Array.from({ length: this.parsed.groupCount + 1 }, () => null);
     return this.m(this.parsed.node, pos, start, false, (p, c) => {
       if (notEmpty && p === pos) return null;
       const out = c.slice();

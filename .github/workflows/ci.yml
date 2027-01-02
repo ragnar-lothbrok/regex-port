@@ -33,6 +33,7 @@ jobs:
           ./configure --disable-static --prefix="$RUNNER_TEMP/pcre2" > /dev/null
           make -j4 libpcre2-8.la > /dev/null
           echo "PCRE2_LIB=$PWD/.libs/libpcre2-8.so" >> "$GITHUB_ENV"
+      - run: pip install regex # optional for the tests: turns on the checks for the pyregex target
       - run: npm ci
       - run: npm test
 

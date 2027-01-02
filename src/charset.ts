@@ -168,6 +168,8 @@ export const variants = (cp: number, fold: Fold): readonly number[] => {
     return lowMap.get(cp) ?? [cp];
   }
   if (fold === 'py' && TURKISH_I.includes(cp)) return TURKISH_I;
+  // The regex module pairs dotted capital I with i and dotless i with I, but not all four with each other.
+  if (fold === 'pyregex' && TURKISH_I.includes(cp)) return { 0x49: [0x49, 0x69, 0x131], 0x69: [0x49, 0x69, 0x130], 0x130: [0x69, 0x130], 0x131: [0x49, 0x131] }[cp]!;
   if (letter) {
     if (fold !== 'js' && lower === 0x6b) return [0x4b, 0x6b, 0x212a];
     if (fold !== 'js' && lower === 0x73) return [0x53, 0x73, 0x17f];

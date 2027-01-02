@@ -6,12 +6,13 @@
  * with the real engine.
  */
 import { type Conversion, type Flavour, type Match, type Parsed, RegexSyntaxError, StepLimit, type Target, convert, parse, simulate } from '../src/index.ts';
+import { canRead } from '../src/ast.ts';
 import { align, random, sample } from '../src/witness.ts';
-import { type Job, type Result, hasJava, needsPlainPcre, round, run, versions } from './harness.ts';
+import { type Job, type Result, hasJava, hasPyRegex, needsPlainPcre, round, run, versions } from './harness.ts';
 
 const ALL: Flavour[] = ['js', 'python', 'pcre2'];
 /** Java is checked as a target when a JDK is installed. */
-export const TARGETS: Target[] = hasJava() ? [...ALL, 'java'] : ALL;
+export const TARGETS: Target[] = [...ALL, ...(hasJava() ? (['java'] as const) : []), ...(hasPyRegex() ? (['pyregex'] as const) : [])];
 
 const generator = (flavour: Flavour, rnd: () => number) => {
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
@@ -181,7 +182,7 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
       const target = { toPattern: r.pattern, toFlags: r.flags };
       let parsedTarget: Parsed | null = null;
       try {
-        if (to !== 'java') parsedTarget = parse(r.pattern, r.flags, to);
+        if (canRead(to)) parsedTarget = parse(r.pattern, r.flags, to);
       } catch (e) {
         failures.push({ kind: 'converted pattern is not valid', ...base, to, ...target, got: (e as Error).message });
         continue;

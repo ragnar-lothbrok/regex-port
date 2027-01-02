@@ -1,4 +1,4 @@
-import { type Example, type Flavour, type Note, type Parsed, type Span, type Target, RegexSyntaxError } from './ast.ts';
+import { type Example, type Flavour, type Note, type Parsed, type Span, type Target, RegexSyntaxError, canRead } from './ast.ts';
 import { type Draft, flavourName, generate } from './generate.ts';
 import { parse } from './parse.ts';
 import { parseReplacement, writeReplacement } from './replacement.ts';
@@ -11,7 +11,7 @@ export { NotSimulated, RegexSyntaxError, StepLimit, flavourName, simulate };
 
 export type Options = {
   from: Flavour;
-  /** Any source flavour, or 'java', which can be written but not read. */
+  /** Any source flavour, or 'java' or 'pyregex' (Python's third-party regex module), which can be written but not read. */
   to: Target;
   flags?: string;
   /** A replacement string in the source flavour, to convert along with the pattern. */
@@ -30,35 +30,42 @@ export type Conversion = {
   notes: Note[];
   /** groups[n] is the number of source group n in the converted pattern. */
   groups: number[];
-  /** An input on which the two patterns give different results, when one was found. Never set for Java, which is not simulated. */
+  /** An input on which the two patterns give different results, when one was found. Never set for Java and the regex module, which are not simulated. */
   witness: Witness | null;
 };
 
 export type Witness = { input: string; source: Match[]; target: Match[] };
 
-const pythonCode = (pattern: string, flags: string): string => {
-  const names: Record<string, string> = { i: 're.IGNORECASE', m: 're.MULTILINE', s: 're.DOTALL', a: 're.ASCII' };
-  const fl = [...flags].map((f) => names[f]).filter(Boolean).join(' | ');
-  const quote = !pattern.includes('"') ? '"' : !pattern.includes("'") ? "'" : !pattern.includes('"""') && !pattern.endsWith('"') ? '"""' : null;
+const pythonCode = (pattern: string, flags: string, module: 're' | 'regex'): string => {
+  const names: Record<string, string> = { i: 'IGNORECASE', m: 'MULTILINE', s: 'DOTALL', a: 'ASCII' };
+  const fl = [...flags].filter((f) => names[f]).map((f) => `${module}.${names[f]}`).join(' | ');
+  // A raw string cannot hold a line break, so such a pattern goes into an ordinary string.
+  const quote = /[\n\r]/.test(pattern) ? null : !pattern.includes('"') ? '"' : !pattern.includes("'") ? "'" : !pattern.includes('"""') && !pattern.endsWith('"') ? '"""' : null;
   const lit = quote ? `r${quote}${pattern}${quote}` : JSON.stringify(pattern);
-  return `re.compile(${lit}${fl ? `, ${fl}` : ''})`;
+  return `${module}.compile(${lit}${fl ? `, ${fl}` : ''})`;
+};
+
+/** Between slashes, a "/" of the pattern has to be escaped and a line break written as an escape. */
+const jsCode = (pattern: string, flags: string): string => {
+  const breaks: Record<string, string> = { '\n': '\\n', '\r': '\\r', '\u2028': '\\u2028', '\u2029': '\\u2029', '/': '\\/' };
+  return `/${pattern.replace(/\\?([/\n\r\u2028\u2029])|\\[^]/g, (m, c?: string) => (c ? breaks[c]! : m)) || '(?:)'}/${flags}`;
 };
 
 const pcreCode = (pattern: string, flags: string): string => {
   const d = ['/', '~', '#', '%', '!', '@'].find((c) => !pattern.includes(c));
-  return d ? `${d}${pattern}${d}${flags}` : `/${pattern.replace(/\//g, '\\/')}/${flags}`;
+  return d ? `${d}${pattern}${d}${flags}` : `/${pattern.replace(/\\?\/|\\[^]/g, (m) => (m === '/' ? '\\/' : m))}/${flags}`;
 };
 
 const javaCode = (pattern: string, flags: string): string => {
   const names: Record<string, string> = { i: 'Pattern.CASE_INSENSITIVE', m: 'Pattern.MULTILINE', s: 'Pattern.DOTALL', d: 'Pattern.UNIX_LINES' };
   const fl = [...flags].map((f) => names[f]).filter(Boolean).join(' | ');
   // The marker the generator adds is U+10000. Written as an escape it survives any source file encoding and font.
-  const text = pattern.replace(/[\\"]/g, '\\$&').replace(/\u{10000}/gu, '\\uD800\\uDC00');
+  const text = pattern.replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\u{10000}/gu, '\\uD800\\uDC00');
   return `Pattern.compile("${text}"${fl ? `, ${fl}` : ''})`;
 };
 
 export const toCode = (pattern: string, flags: string, flavour: Target): string =>
-  flavour === 'java' ? javaCode(pattern, flags) : flavour === 'js' ? `/${pattern || '(?:)'}/${flags}` : flavour === 'python' ? pythonCode(pattern, flags) : pcreCode(pattern, flags);
+  flavour === 'java' ? javaCode(pattern, flags) : flavour === 'js' ? jsCode(pattern, flags) : flavour === 'python' || flavour === 'pyregex' ? pythonCode(pattern, flags, flavour === 'python' ? 're' : 'regex') : pcreCode(pattern, flags);
 
 /**
  * For showing where a note applies: the pattern, then a line with ^ under each span.
@@ -99,7 +106,7 @@ export const convert = (pattern: string, options: Options): Conversion => {
   const g = generate(parsed, to);
   drafts.push(...g.notes);
   if (from === 'js' && /[gd]/.test(flags))
-    drafts.push({ kind: 'safe', code: 'call-flags', message: `${flags.includes('g') ? 'g' : 'd'} is not part of the pattern outside JavaScript. ${flags.includes('g') ? (to === 'python' ? 'Use finditer(), findall() or sub() to work on every match.' : to === 'java' ? 'Call matcher.find() in a loop, or use replaceAll(), to work on every match.' : 'Use preg_match_all() in PHP, or call pcre2_match() in a loop.') : 'Match positions are always available.'}` });
+    drafts.push({ kind: 'safe', code: 'call-flags', message: `${flags.includes('g') ? 'g' : 'd'} is not part of the pattern outside JavaScript. ${flags.includes('g') ? (to === 'python' || to === 'pyregex' ? 'Use finditer(), findall() or sub() to work on every match.' : to === 'java' ? 'Call matcher.find() in a loop, or use replaceAll(), to work on every match.' : 'Use preg_match_all() in PHP, or call pcre2_match() in a loop.') : 'Match positions are always available.'}` });
   const written = repl && writeReplacement(repl, to, g.groups, (d) => drafts.push(d));
   if (repl && to === 'pcre2' && repl.some((p) => p.t === 'group' && p.n > 0))
     drafts.push({ kind: 'safe', code: 'replacement-unset', message: 'pcre2_substitute() reports an error for a group that did not match unless PCRE2_SUBSTITUTE_UNSET_EMPTY is set. JavaScript and Python insert an empty string.' });
@@ -116,6 +123,6 @@ export const convert = (pattern: string, options: Options): Conversion => {
     groups: g.groups,
     witness: null,
   };
-  if (examples && !blocked && to !== 'java' && notes.some((n) => n.kind === 'differs')) result.witness = findWitness(parsed, parse(g.pattern, g.flags, to), g.groups);
+  if (examples && !blocked && canRead(to) && notes.some((n) => n.kind === 'differs')) result.witness = findWitness(parsed, parse(g.pattern, g.flags, to), g.groups);
   return result;
 };

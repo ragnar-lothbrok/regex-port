@@ -1,4 +1,4 @@
-/** Batch mode, the places notes point at, and Java output. No other engine is needed to run these. */
+/** Batch mode, the places notes point at, and output for Java and for Python's regex module. No other engine is needed to run these. */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -212,4 +212,65 @@ test('java: can be written but not read, and is not simulated', () => {
   const batch = cli(['-f', 'python', '-t', 'java', '--no-check', '-b', '-'], '\\bcat\\b\n(?(1)a|b)(x)\n');
   assert.match(batch.stdout, /^line +result +Java\n1 +converted +Pattern\.compile\(/);
   assert.equal(batch.status, 2);
+});
+
+// --- Python's regex module ---
+
+const pyregex: [from: Flavour, pattern: string, flags: string, code: string | null, ...codes: string[]][] = [
+  ['python', '^\\w+$', '', 'regex.compile(r"^[\\p{L}\\p{N}_]+$")', 'word'],
+  ['js', '^\\w+$', 'u', 'regex.compile(r"^\\w+\\Z", regex.ASCII)', 'dollar-newline'],
+  ['js', '\\p{Emoji}\\p{scx=Greek}', 'u', 'regex.compile(r"\\p{Emoji}\\p{scx=Greek}")'],
+  ['js', '(?<=\\$\\d*)x', 'u', 'regex.compile(r"(?<=\\$\\d*)x", regex.ASCII)'],
+  ['js', '\\bcat\\b', 'u', 'regex.compile(r"\\bcat\\b", regex.ASCII)'],
+  ['python', '\\bcat\\b', '', 'regex.compile(r"(?<![\\p{L}\\p{N}_])cat(?![\\p{L}\\p{N}_])")', 'word-boundary', 'word'],
+  ['python', 'i', 'i', 'regex.compile(r"[Ii\u0130\u0131]")', 'spelled-out-case'],
+  ['python', '(?i:s)|t', '', 'regex.compile(r"[Ss\u017F]|t")', 'spelled-out-case'],
+  ['pcre2', '(?<y>a)++\\z', 'u', 'regex.compile(r"(?P<y>a)++\\Z")', 'dollar-newline'],
+  ['js', '(a)?\\1b', 'u', 'regex.compile(r"(a)?(?(1)\\1)b")', 'unset-backreference'],
+  // A negated set with an item and its opposite is misread by version 2026.9 of the module.
+  ['python', '[^\\D\\d]', 'i', 'regex.compile(r"(?:(?![\\D\\d])[\\x00-\\U0010FFFF])")'],
+  ['js', '[^\\p{L}\\P{L}]|\\[^\\d', 'u', 'regex.compile(r"(?:(?![\\p{L}\\P{L}])[\\x00-\\U0010FFFF])|\\[^[0-9]")', 'digit'],
+  ['js', 'a|b', 'uy', 'regex.compile(r"\\G(?:a|b)")', 'sticky'],
+  ['python', 'a{e}', '', 'regex.compile(r"a\\{e\\}")'], // {e} would allow one typing error in the regex module
+  ['python', '(|1){0,2}-', '', 'regex.compile(r"(|1){0,2}-")'],
+  ['python', '(a)*\\1', '', 'regex.compile(r"(a)*\\1")'],
+  // Differences that cannot be avoided are announced.
+  ['js', 'a*', 'uy', 'regex.compile(r"\\Ga*")', 'sticky-empty', 'sticky'],
+  ['python', '(\\w+)*\\1', 'a', 'regex.compile(r"(\\w+)*\\1", regex.ASCII)', 'loop-backreference'],
+  // What has no equivalent is refused.
+  ['js', '(?<=(a)\\1)b', 'u', null, 'lookbehind-direction'],
+  ['js', '\\p{Lu}', 'iu', null, 'cased-property'],
+  ['pcre2', 'a(?R)?b', 'u', null, 'recursion'],
+];
+
+for (const [from, pattern, flags, code, ...codes] of pyregex)
+  test(`${from} /${pattern}/${flags} to pyregex`, () => {
+    const r = convert(pattern, { from, to: 'pyregex', flags });
+    assert.equal(r.code, code);
+    assert.deepEqual(r.notes.map((n) => n.code), codes);
+    assert.equal(r.pattern === null, r.notes.some((n) => n.kind === 'cannot'));
+    assert.equal(r.witness, null, 'not simulated, so no whole-pattern example is searched for');
+    for (const n of r.notes) if (n.kind === 'differs') assert.ok(n.example, `${n.code} has no example`);
+  });
+
+test('pyregex: a property that re cannot express points to this target', () => {
+  const r = convert('\\p{L}', { from: 'js', to: 'python', flags: 'u' });
+  assert.equal(r.pattern, null);
+  assert.match(r.notes[0]!.message, /convert to pyregex instead/);
+  assert.equal(convert('\\p{L}', { from: 'js', to: 'pyregex', flags: 'u' }).pattern, '\\p{L}');
+});
+
+test('pyregex: on the command line', () => {
+  const from = cli(['-f', 'pyregex', '-t', 'js', 'a']);
+  assert.equal(from.status, 3);
+  assert.match(from.stderr, /regex module cannot be read yet/);
+  for (const name of ['pyregex', 'regex', 'python-regex']) {
+    const r = cli(['-f', 'js', '-t', name, '--no-check', 'a+', '--text', 'caat', '--replace', '<$&>']);
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, /^regex\.compile\(r"a\+"\)\nReplacement: <\\g<0>>\n/);
+    assert.match(r.stdout, /"aa"@1\nPython regex matches are not simulated\. Run the converted pattern in Python/);
+  }
+  const batch = cli(['-f', 'js', '-t', 'pyregex', '--no-check', '-b', '-'], '/\\p{L}+/u\n');
+  assert.match(batch.stdout, /^line +result +Python regex\n1 +converted +regex\.compile\(r"\\p\{L\}\+"\)/);
+  assert.equal(batch.status, 0);
 });

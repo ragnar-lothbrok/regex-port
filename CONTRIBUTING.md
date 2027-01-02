@@ -39,7 +39,8 @@ npm test
 | `npm test` | Type check, then every suite below | Node, Python, PCRE2 |
 | `npm run typecheck` | The TypeScript compiler, without writing files | Node |
 | `node --test test/convert.test.ts` | Fixed conversions and their notes | Node |
-| `node --test test/features.test.ts` | Batch mode, the marks under notes, and fixed Java output | Node |
+| `node --test test/unit.test.ts` | Each module by itself, with expected values written by hand | Node |
+| `node --test test/features.test.ts` | Batch mode, the marks under notes, and fixed Java and `regex` output | Node |
 | `node --test test/docs.test.ts` | The pages under `docs/` against the code | Node |
 | `node --test test/syntax.test.ts` | Valid and invalid patterns against the engines; every converted pattern must compile | Node, Python, PCRE2; a JDK if present |
 | `node --test test/engines.test.ts` | The corpus and random patterns on the real engines, before and after conversion | Node, Python, PCRE2; a JDK if present |
@@ -49,6 +50,10 @@ To run against another engine version, set `PYTHON` to the Python to use and `PC
 
 Java output is checked only when a JDK (11 or newer) is found: `javac` and `java` on the path, or under `JAVA_HOME`. Without one, the Java checks are skipped and the first test of `test/engines.test.ts` says so. If you change anything that Java output depends on, run the suites and a few fuzz seeds with a JDK, and with an older one too if you can (`JAVA_HOME=/path/to/jdk-11 npm test`): Java 11 and 17 differ from 21 in places.
 
+Output for Python's `regex` module is checked only when the module is found: `pip install regex`, or set `PYTHON_REGEX` to a Python that has it.
+
+The figures in the README are draw.io files in `docs/diagrams/`. After changing one, run `npm run diagrams`; a test compares the SVG files with their sources.
+
 There is no automated browser test. If you change `web/`, open the page at desktop and phone width, try the example buttons, and check that the browser console stays empty.
 
 ## Code layout
@@ -57,7 +62,7 @@ There is no automated browser test. If you change `web/`, open the page at deskt
 - `src/generate.ts` writes the tree in the target flavour and collects the notes.
 - `src/simulate.ts` is a small matcher that follows each engine's rules. `src/witness.ts` uses it to find an input on which two patterns differ.
 - `src/index.ts` is the library, `src/cli.ts` the command line tool and `web/` the page.
-- `test/corpus.ts` holds the patterns with the inputs to try. `test/syntax.txt` holds valid and invalid patterns, one per line. `test/engines/engines.py` runs Python and PCRE2, and `test/engines/JavaEngine.java` runs Java. `test/features.test.ts` holds fixed cases for batch mode, note marks and Java output.
+- `test/corpus.ts` holds the patterns with the inputs to try. `test/syntax.txt` holds valid and invalid patterns, one per line. `test/engines/engines.py` runs Python, its `regex` module and PCRE2, and `test/engines/JavaEngine.java` runs Java. `test/features.test.ts` holds fixed cases for batch mode, note marks, Java and `regex` output. `test/unit.test.ts` holds the unit tests, in the order of the files in `src/`.
 
 ## Conventions
 

@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 800" width="1100" height="800" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<title>Architecture</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#4b5563"/></marker></defs>
+<rect width="1100" height="800" fill="#fff"/>
+<rect x="230" y="50" width="170" height="46" rx="7" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="315" y="69.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Build script</text><text x="315" y="85.32" text-anchor="middle" font-size="12" fill="#1f2937">scripts/build.mjs</text>
+<rect x="40" y="50" width="150" height="46" rx="7" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="115" y="69.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">GitHub Pages</text><text x="115" y="85.32" text-anchor="middle" font-size="12" fill="#1f2937">static files only</text>
+<polyline points="230,73 190,73" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<rect x="20" y="150" width="400" height="230" rx="0" fill="none" stroke="#9ca3af" stroke-dasharray="5 4"/>
+<text x="412" y="167" text-anchor="end" font-size="12" fill="#4b5563" font-weight="600">Your browser: nothing you type leaves it</text>
+<rect x="40" y="190" width="150" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="115" y="213.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Web page</text><text x="115" y="229.32" text-anchor="middle" font-size="12" fill="#1f2937">web/app.ts</text>
+<rect x="250" y="190" width="150" height="54" rx="7" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="325" y="213.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Address bar</text><text x="325" y="229.32" text-anchor="middle" font-size="12" fill="#1f2937">state after the #</text>
+<rect x="40" y="305" width="150" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="115" y="328.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Four web workers</text><text x="115" y="344.32" text-anchor="middle" font-size="12" fill="#1f2937">web/worker.ts</text>
+<rect x="250" y="305" width="150" height="54" rx="7" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="325" y="328.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">The browser's own</text><text x="325" y="344.32" text-anchor="middle" font-size="12" fill="#1f2937">RegExp engine</text>
+<polyline points="115,96 115,190" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="190,217 250,217" fill="none" stroke="#4b5563" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="115,244 115,305" fill="none" stroke="#4b5563" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="190,332 250,332" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<rect x="20" y="410" width="400" height="210" rx="0" fill="none" stroke="#9ca3af" stroke-dasharray="5 4"/>
+<text x="28" y="427" text-anchor="start" font-size="12" fill="#4b5563" font-weight="600">Your machine: no network use</text>
+<rect x="40" y="450" width="150" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="115" y="473.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Command line tool</text><text x="115" y="489.32" text-anchor="middle" font-size="12" fill="#1f2937">src/cli.ts</text>
+<rect x="250" y="450" width="150" height="54" rx="7" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="325" y="473.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Batch file, standard</text><text x="325" y="489.32" text-anchor="middle" font-size="12" fill="#1f2937">input and output</text>
+<rect x="40" y="545" width="150" height="54" rx="7" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="115" y="568.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Your own code</text><text x="115" y="584.32" text-anchor="middle" font-size="12" fill="#1f2937">imports the library</text>
+<polyline points="190,477 250,477" fill="none" stroke="#4b5563" marker-end="url(#a)" marker-start="url(#a)"/>
+<rect x="520" y="150" width="560" height="470" rx="0" fill="none" stroke="#9ca3af" stroke-dasharray="5 4"/>
+<text x="528" y="167" text-anchor="start" font-size="12" fill="#4b5563" font-weight="600">Converter core: the same code in all three</text>
+<rect x="540" y="190" width="150" height="46" rx="7" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="615" y="209.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">recheck</text><text x="615" y="225.32" text-anchor="middle" font-size="12" fill="#1f2937">(bundled dependency)</text>
+<rect x="540" y="290" width="150" height="54" rx="7" fill="#ede9fe" stroke="#7c3aed"/>
+<text x="615" y="313.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Backtracking check</text><text x="615" y="329.32" text-anchor="middle" font-size="12" fill="#1f2937">src/backtracking.ts</text>
+<rect x="760" y="290" width="180" height="54" rx="7" fill="#ede9fe" stroke="#7c3aed"/>
+<text x="850" y="313.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Library entry: convert()</text><text x="850" y="329.32" text-anchor="middle" font-size="12" fill="#1f2937">src/index.ts</text>
+<polyline points="615,290 615,236" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="690,317 760,317" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<rect x="540" y="410" width="110" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="595" y="433.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Parser</text><text x="595" y="449.32" text-anchor="middle" font-size="12" fill="#1f2937">src/parse.ts</text>
+<rect x="670" y="410" width="120" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="730" y="433.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Writer</text><text x="730" y="449.32" text-anchor="middle" font-size="12" fill="#1f2937">src/generate.ts</text>
+<rect x="810" y="410" width="125" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="872.5" y="433.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Replacements</text><text x="872.5" y="449.32" text-anchor="middle" font-size="12" fill="#1f2937">src/replacement.ts</text>
+<rect x="955" y="410" width="115" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="1012.5" y="433.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Difference search</text><text x="1012.5" y="449.32" text-anchor="middle" font-size="12" fill="#1f2937">src/witness.ts</text>
+<polyline points="796,344 595,410" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="832,344 730,410" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="868,344 872.5,410" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="904,344 1012.5,410" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<rect x="540" y="540" width="250" height="54" rx="7" fill="#fef3c7" stroke="#d97706"/>
+<text x="665" y="563.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Character tables</text><text x="665" y="579.32" text-anchor="middle" font-size="12" fill="#1f2937">src/charset.ts, src/props.ts</text>
+<rect x="955" y="540" width="115" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="1012.5" y="563.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Simulator</text><text x="1012.5" y="579.32" text-anchor="middle" font-size="12" fill="#1f2937">src/simulate.ts</text>
+<polyline points="595,464 595,540" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="730,464 730,540" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="1012.5,464 1012.5,540" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="955,567 790,567" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="115,359 115,395 520,395" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="115,504 115,524 520,524" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="190,572 520,572" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<rect x="20" y="660" width="1060" height="120" rx="0" fill="none" stroke="#9ca3af" stroke-dasharray="5 4"/>
+<text x="28" y="677" text-anchor="start" font-size="12" fill="#4b5563" font-weight="600">Tests only: not part of the tool</text>
+<rect x="540" y="700" width="150" height="54" rx="7" fill="#dcfce7" stroke="#16a34a"/>
+<text x="615" y="723.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Test harness</text><text x="615" y="739.32" text-anchor="middle" font-size="12" fill="#1f2937">test/harness.ts</text>
+<rect x="230" y="700" width="230" height="54" rx="7" fill="#dcfce7" stroke="#16a34a"/>
+<text x="345" y="723.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Python re, regex module, PCRE2</text><text x="345" y="739.32" text-anchor="middle" font-size="12" fill="#1f2937">test/engines/engines.py</text>
+<rect x="810" y="700" width="200" height="54" rx="7" fill="#dcfce7" stroke="#16a34a"/>
+<text x="910" y="723.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Java</text><text x="910" y="739.32" text-anchor="middle" font-size="12" fill="#1f2937">test/engines/JavaEngine.java</text>
+<polyline points="540,727 460,727" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="690,727 810,727" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="615,700 615,620" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<text x="22" y="30.12" text-anchor="start" font-size="17" fill="#1f2937" font-weight="600">regex-port: architecture</text>
+<text x="210" y="68" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">site/</text>
+<text x="197" y="147" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">page and docs, loaded once</text>
+<text x="169" y="278.5" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">requests, results</text>
+<text x="671" y="267" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">loaded on first use</text>
+<text x="725" y="312" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">to JS first</text>
+<text x="369.50000000000193" y="390.0000865555555" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">convert, match, check</text>
+<text x="377.5000000000007" y="519.0000712962964" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">convert, match, check</text>
+<text x="355" y="566.99992" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">convert, check</text>
+<text x="500" y="722" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">runs</text>
+<text x="750" y="722" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">runs</text>
+<text x="707.00004" y="656" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">compares with the real engines</text>
+</svg>

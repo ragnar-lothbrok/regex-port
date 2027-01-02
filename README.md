@@ -1,6 +1,6 @@
 # regex-port
 
-Convert a regex between JavaScript, Python `re` and PCRE2 (used by PHP, nginx, `grep -P` and others), or to Java, and see where the behaviour differs.
+Convert a regex between JavaScript, Python `re` and PCRE2 (used by PHP, nginx, `grep -P` and others), or to Java or Python's `regex` module, and see where the behaviour differs.
 
 It is for developers who move validation rules between a browser front end and a Python or PHP back end, who port code from one language to another, or who keep the same pattern in several places.
 
@@ -9,7 +9,7 @@ It is for developers who move validation rules between a browser front end and a
 ## Features
 
 - Converts in all six directions between JavaScript, Python `re` and PCRE2, flags included.
-- Converts from any of the three to Java (`java.util.regex`). Java can be written but not read yet.
+- Converts from any of the three to Java (`java.util.regex`) and to Python's third-party `regex` module. These two can be written but not read.
 - Says what it changed, in three kinds of note: rewritten safely, behaves differently, cannot be converted.
 - Refuses instead of guessing. It does not return a pattern that compiles but means something else.
 - Shows a small example for each difference and, when a search finds one, an input on which your own pattern differs.
@@ -39,278 +39,55 @@ None of these give an error. regex-port parses the pattern by the rules of the s
 | Behaves differently | There is no exact equivalent. You get a small example and, when a search finds one, an input on which your own pattern gives a different result. |
 | Cannot be converted | You get the reason and no pattern. |
 
-## Architecture and design
-
-regex-port is one converter with three ways in: a web page, a command line tool and a library. There is no server and no database. The page runs entirely in the browser, and the command line tool runs entirely on your machine.
-
-### Architecture diagram
-
-```mermaid
-flowchart LR
-  subgraph Browser["Your browser (nothing leaves it)"]
-    Page["Web page: web/index.html and web/app.ts"]
-    Workers["Four web workers: web/worker.ts"]
-    Hash["Address bar: state kept in the URL hash"]
-    Native["The browser's own RegExp engine"]
-    Page -->|"convert, match and check requests"| Workers
-    Workers -->|"results or an error"| Page
-    Page <-->|"reads on load, rewrites on change"| Hash
-    Workers -->|"runs JavaScript patterns"| Native
-  end
-
-  subgraph Machine["Your machine"]
-    CLI["Command line tool: src/cli.ts"]
-    Files["Batch file, standard input and output"]
-    App["Your own code"]
-    CLI <-->|"reads patterns, prints results"| Files
-  end
-
-  subgraph Core["Converter (bundled into each of the above)"]
-    Library["Library entry: src/index.ts"]
-    Parser["Parser: src/parse.ts"]
-    Writer["Writer: src/generate.ts"]
-    Repl["Replacement strings: src/replacement.ts"]
-    Sim["Simulator: src/simulate.ts"]
-    Witness["Difference search: src/witness.ts"]
-    Tables["Character tables: src/charset.ts and src/props.ts"]
-    Check["Backtracking check: src/backtracking.ts"]
-    Recheck["recheck (bundled dependency)"]
-    Library --> Parser
-    Library --> Writer
-    Library --> Repl
-    Library --> Witness
-    Witness --> Sim
-    Writer --> Tables
-    Parser --> Tables
-    Sim --> Tables
-    Check -->|"converts to JavaScript first"| Library
-    Check -->|"loaded on first use"| Recheck
-  end
-
-  Workers --> Library
-  Workers --> Sim
-  Workers --> Check
-  CLI --> Library
-  CLI --> Sim
-  CLI --> Check
-  App --> Library
-  App --> Check
-
-  Pages["GitHub Pages: static files only"]
-  Build["Build script: scripts/build.mjs"]
-  Build -->|"writes site/"| Pages
-  Pages -->|"page, scripts and docs, downloaded once"| Page
-
-  subgraph Tests["Tests only (not part of the tool)"]
-    Harness["Test harness: test/harness.ts"]
-    Py["Python re and PCRE2: test/engines/engines.py"]
-    Java["Java: test/engines/JavaEngine.java"]
-    Harness --> Py
-    Harness --> Java
-  end
-  Harness -->|"compares real engines with"| Library
-```
-
-- **Web page** (`web/index.html`, `web/app.ts`, `web/style.css`): the form, the notes and the match tables. It does no heavy work itself.
-- **Web workers** (`web/worker.ts`): one script, started four times: one converts, two match the sample text (source side and target side) and one runs the backtracking check. Each has a time limit, and the page stops and restarts a worker that runs too long or whose answer is no longer wanted.
-- **Address bar**: the page keeps what you typed in the part of the URL after `#`, so a link reopens the same conversion. That part of a URL is not sent to the web server.
-- **Command line tool** (`src/cli.ts`): reads the options, one pattern or a batch file, calls the library and prints text or JSON.
-- **Library entry** (`src/index.ts`): `convert()`, which ties the parts below together, plus `toCode()` and `underline()`.
-- **Parser** (`src/parse.ts`): one parser for the three source flavours. It checks that the pattern is valid and produces a tree that records what each part matches.
-- **Writer** (`src/generate.ts`, helped by `src/analyse.ts`): writes the tree in the target flavour and collects the notes. Java exists only here, as a target.
-- **Replacement strings** (`src/replacement.ts`): reads a replacement string in the source flavour and writes it in the target one.
-- **Simulator** (`src/simulate.ts`): a small backtracking matcher that follows the rules of JavaScript, Python and PCRE2. It shows Python and PCRE2 matches without those engines being installed.
-- **Difference search** (`src/witness.ts`): runs the source and converted patterns on generated inputs in the simulator and returns one on which they differ.
-- **Character tables** (`src/charset.ts`, `src/props.ts`): what `\w`, `\s`, `\d` and `\p{...}` stand for in each engine, and which letters count as the same when case is ignored.
-- **Backtracking check** (`src/backtracking.ts`): converts the pattern to JavaScript and hands it to recheck, which is bundled and loaded only when the check runs.
-- **Build script** (`scripts/build.mjs`): bundles the library and the command line tool into `dist/`, and the page, the worker and the `docs/` pages into `site/`.
-- **GitHub Pages**: serves the files in `site/`. It only delivers files; it receives no patterns or text.
-- **Tests** (`test/`): the only place where real Python, PCRE2 and Java are run. The tool itself never starts another program.
-
-### Main flows
-
-Converting a pattern on the web page:
-
-```mermaid
-sequenceDiagram
-  actor User
-  participant Page as Web page
-  participant Conv as Converter worker
-  participant Match as Two match workers
-  participant Chk as Check worker
-  User->>Page: Types a pattern, picks source and target
-  Page->>Page: Saves the state in the URL hash
-  Page->>Conv: convert request
-  Conv->>Conv: parse, write, attach examples, search for a difference
-  Conv-->>Page: Conversion, or a syntax error with its position
-  Page-->>User: Converted pattern and notes, with the parts they are about marked
-  Page->>Match: match requests for the source and the converted pattern
-  Match-->>Page: Matches from the browser engine or the simulator
-  Page-->>User: Matches side by side
-  Page->>Chk: check request
-  Chk-->>Page: ok, warning or unknown
-  Page-->>User: Backtracking result
-  Note over Page,Chk: A worker that passes its time limit is stopped and the page says so
-```
-
-Converting a file of patterns on the command line:
-
-```mermaid
-sequenceDiagram
-  actor User
-  participant CLI as Command line tool
-  participant File as Batch file
-  participant Lib as Library
-  participant Chk as Backtracking check
-  User->>CLI: regex-port --from python --to js --batch patterns.txt
-  CLI->>File: Read lines, or a JSON list
-  File-->>CLI: Patterns with optional flags, replacement and name
-  loop Each pattern
-    CLI->>Lib: convert(pattern, options)
-    alt Valid pattern
-      Lib-->>CLI: Conversion with notes
-      CLI->>Chk: checkBacktracking, unless --no-check
-      Chk-->>CLI: ok, warning or unknown
-    else Invalid pattern
-      Lib-->>CLI: RegexSyntaxError
-      CLI->>CLI: Record the row as invalid and go on
-    end
-  end
-  CLI-->>User: One row for each pattern, a summary line, or JSON
-  CLI-->>User: Exit code of the worst row
-```
-
-### Data model
-
-There is no database. Everything is held in memory for the length of one conversion. These are the structures the code passes around:
-
-```mermaid
-classDiagram
-  class Options {
-    from js, python or pcre2
-    to js, python, pcre2 or java
-    flags string
-    replacement string
-    examples boolean
-  }
-  class Parsed {
-    flavour js, python or pcre2
-    node Node
-    groupCount number
-    names map of group name to number
-    unit codepoint, utf16 or byte
-    sticky boolean
-    notes list of Note
-  }
-  class Node {
-    t kind of node
-    span start and end in the source pattern
-  }
-  class SetItem {
-    t range, ranges, esc or prop
-  }
-  class Conversion {
-    pattern string or null
-    flags string
-    code string or null
-    replacement string or null
-    notes list of Note
-    groups list of number
-    witness Witness or null
-  }
-  class Note {
-    kind safe, differs or cannot
-    code string
-    message string
-    index number
-    spans list of start and end
-    example Example
-  }
-  class Example {
-    pattern string
-    flags string
-    toPattern string
-    toFlags string
-    input string
-  }
-  class Witness {
-    input string
-    source list of Match
-    target list of Match
-  }
-  class Match {
-    entries start and end, or null, for the whole match and each group
-  }
-  class Piece {
-    t text, group, before, after or input
-  }
-  class BacktrackingReport {
-    status ok, warning or unknown
-    growth exponential or polynomial
-    degree number
-    attack string
-    reason string
-  }
-  Options --> Parsed : parse reads the pattern
-  Parsed *-- Node : tree
-  Node o-- Node : children
-  Node o-- SetItem : items of a character class
-  Parsed o-- Note : notes from reading
-  Parsed --> Conversion : generate writes it
-  Conversion o-- Note
-  Note o-- Example
-  Conversion o-- Witness
-  Witness o-- Match
-  Options --> Piece : replacement string is split into pieces
-```
-
-- **Node** has one of fifteen kinds: `empty`, `never`, `char`, `set`, `dot`, `assert`, `wordb`, `group`, `atomic`, `look`, `quant`, `backref`, `cond`, `seq` and `alt`. A node says what it matches, so `$` in Python and `$` in JavaScript become `assert` nodes of different kinds (`eosnl` and `eos`).
-- **Note** is the unit of explanation. `code` is a stable name such as `dollar-newline`; `spans` point back into the source pattern.
-- **Match** is a list: entry 0 is the whole match and entry `n` is group `n`.
-
-Where state is kept:
-
-| Place | What is kept | For how long |
-| --- | --- | --- |
-| Memory | The tree, the notes and the result | One call of `convert()` |
-| URL hash on the web page | `from`, `to`, `pattern`, `flags`, `replacement` and `text` | Until the page is closed or the link is shared |
-| Nowhere else | The page uses no cookies, no local storage and no requests after loading | |
-
-Files read and written:
-
-| File | Read or written by | Format |
-| --- | --- | --- |
-| Batch text file, or standard input | Command line tool, read | One pattern on each line; empty lines are skipped |
-| Batch `.json` file | Command line tool, read | A list of strings, or of objects with `pattern` and optional `flags`, `replacement` and `name` |
-| Standard output | Command line tool, written | Text, or JSON with `--json` |
-| `dist/` and `site/` | Build script, written | Bundled JavaScript, type files and the static page |
-
-The tool writes no other files and reads no configuration file.
-
-### Design decisions
-
-- **A tree of meaning, not of syntax.** The parser records what each part matches. The writer then never has to know how the source language spelled it, and adding a target means writing one more output form.
-- **Refuse instead of guess.** When there is no exact form and no honest note to give, the result has no pattern at all. A wrong pattern that compiles is worse than none.
-- **Three kinds of note with stable codes.** Scripts can act on `code` and on the exit code, while the message text stays free to be reworded.
-- **The writer tries more than one flag setting.** For each target it writes the pattern with and without Unicode mode and keeps the one with the fewest differences.
-- **A simulator instead of bundled engines.** It keeps the page small and lets the tool search for an input on which two patterns differ. The cost is that it has to be checked against the real engines, which the tests do.
-- **Heavy work runs in web workers.** A pattern can take very long to match, and a worker can be stopped where the page itself cannot.
-- **State lives in the URL hash.** A conversion can be shared as a link, and the hash is never sent to a server, so sharing does not break the promise that nothing leaves the browser.
-- **The backtracking check is a separate entry.** recheck is much larger than the converter, so it is loaded only when the check is asked for.
-- **Java is a target only.** Writing Java needs the writer alone. Reading it would need Java's rules in the parser and the simulator as well.
-- **No runtime dependencies in the converter.** The library works in a browser, in Node and in a worker without any setup.
-
 ## Requirements
 
 - To use the command line tool or the library: Node 22 or newer. Nothing else.
-- To run the tests: Node 24, `python3` (3.11 or newer) and the PCRE2 library (10.43 or newer). A JDK (11 or newer) is optional: with one, conversions to Java are checked on the real engine as well; without one, those checks are skipped and the run says so. See [How it is tested](#how-it-is-tested).
+- To run the tests: Node 24, `python3` (3.11 or newer) and the PCRE2 library (10.43 or newer). A JDK (11 or newer) is optional: with one, conversions to Java are checked on the real engine as well; without one, those checks are skipped and the run says so. The same goes for the `regex` module (`pip install regex`) and conversions to `pyregex`. See [How it is tested](#how-it-is-tested).
 
-## Quick start
+## How to use it
 
-Use the [web page](https://ragnar-lothbrok.github.io/regex-port/), which needs nothing installed, or run the command line tool:
+Three ways, all with the same converter inside. If you only have one pattern, use the web page.
+
+| You want to | Use |
+| --- | --- |
+| Convert one pattern and try it on some text | [The web page](#on-the-web-page) |
+| Convert from a terminal or a script | [The command line](#on-the-command-line) |
+| Move all the patterns of a project | [A batch file](#a-whole-file-of-patterns) |
+| Stop a build when a pattern is not portable | [Exit codes](#in-a-script-or-a-build) |
+| Convert inside your own program | [The library](#in-your-own-code) |
+
+### On the web page
+
+Open https://ragnar-lothbrok.github.io/regex-port/. There is nothing to install.
+
+1. Choose the language the pattern comes from, and the one it goes to.
+2. Type or paste the pattern. For JavaScript and PCRE2 you can paste `/pattern/flags` into the empty field, and the flags are set for you. Otherwise type the pattern without slashes, and switch the flags on and off with the buttons under it.
+3. Copy the result. It is written as code, for example `re.compile(r"...")`.
+4. Read the notes under it. Each note marks the part of your pattern it is about.
+5. Type some sample text to see the matches before and after, side by side. Add a replacement string if you use one.
+
+The buttons with examples fill in the form, which is a quick way to see what the notes look like. To share a conversion, copy the address from the address bar: it holds everything you typed, after the `#`.
+
+### On the command line
+
+You need Node 22 or newer. Give the two languages and the pattern, in single quotes so that the shell leaves it alone:
 
 ```sh
 npx github:ragnar-lothbrok/regex-port --from python --to js 'cat$'
+```
+
+The first run asks to fetch the package from GitHub and takes a little longer, because it builds the tool. Nothing is installed globally.
+
+If you use it often, work from a clone. The command is then `node dist/cli.js`, which is the form used in the rest of this page:
+
+```sh
+git clone https://github.com/ragnar-lothbrok/regex-port.git
+cd regex-port
+npm ci
+```
+
+```sh
+node dist/cli.js --from python --to js 'cat$'
 ```
 
 ```text
@@ -321,29 +98,119 @@ REWRITTEN SAFELY  "$" in Python also matches just before a final newline, so "ca
      ^
 ```
 
-Under each note, the tool repeats your pattern and marks the part the note is about.
+The first line is the pattern to paste. Under each note, the tool repeats your pattern and marks the part the note is about.
 
-The first run asks to install the package from GitHub and takes a little longer, because it builds the tool. Nothing is installed globally.
+### Reading the notes
 
-More examples:
+| Note | What it means | What to do |
+| --- | --- | --- |
+| No notes | The pattern means the same as it is | Paste it |
+| REWRITTEN SAFELY | The spelling changed so that the meaning could stay | Paste it. The note says why it looks different |
+| BEHAVES DIFFERENTLY | There is an input on which the two patterns disagree. The note shows a small example | Read it and decide whether such input can occur in your data |
+| CANNOT CONVERT | The target has nothing that means the same, so there is no result | Change the pattern, or choose another target |
 
-```sh
-npx github:ragnar-lothbrok/regex-port -f js -t python '/(?<y>\d{4})-(?<m>\d\d)/' --replace '$<m>/$<y>'
-npx github:ragnar-lothbrok/regex-port -f python -t pcre2 --flags im '^\w+$'
-npx github:ragnar-lothbrok/regex-port -f pcre2 -t js '/(?>a+)b/u' --text 'aab ab' --json
-echo 'cat$' | npx github:ragnar-lothbrok/regex-port -f python -t js -
-npx github:ragnar-lothbrok/regex-port -f python -t java '^\w+$'
-npx github:ragnar-lothbrok/regex-port -f python -t js --batch patterns.txt
-```
-
-You can also work from a clone, where the command is `node dist/cli.js`:
+This one behaves differently. The sample text shows where:
 
 ```sh
-git clone https://github.com/ragnar-lothbrok/regex-port.git
-cd regex-port
-npm ci
-node dist/cli.js --from python --to js 'cat$'
+node dist/cli.js --from python --to js --no-check '(")?a\1' --text '"a" a'
 ```
+
+```text
+/(")?a\1/u
+
+BEHAVES DIFFERENTLY  Group 1 may not have matched when \1 is reached. Python then fails to match, but JavaScript treats the reference as empty and carries on. JavaScript has no way to test for this.
+  (")?a\1
+       ^^
+  For example, on "b": re.compile(r"(a)?\1b") and /(a)?\1b/u give different results.
+
+Your whole pattern gives a different result on "a"
+
+Python matches (simulated): "\"a\""@0
+JavaScript matches (simulated): "\"a\""@0 "a"@4
+```
+
+### Sample text and replacement strings
+
+`--text` prints the matches of both patterns, with the position after the `@`. `--replace` converts the replacement string too:
+
+```sh
+node dist/cli.js --from js --to python --replace '$<m>/$<y>' --text 'due 2024-05' '/(?<y>\d{4})-(?<m>\d\d)/'
+```
+
+```text
+re.compile(r"(?P<y>\d{4})-(?P<m>\d\d)", re.ASCII)
+Replacement: \g<2>/\g<1>
+
+JavaScript matches (simulated): "2024-05"@4
+Python matches (simulated): "2024-05"@4
+```
+
+### A whole file of patterns
+
+Put one pattern on each line of a file and pass it with `--batch`:
+
+```sh
+node dist/cli.js --from python --to js --batch patterns.txt
+```
+
+You get one row for each pattern and a count at the end. Look first at the rows that are not `converted`, and run those one by one to read the full notes. [Many patterns at once](#many-patterns-at-once) shows the output, and the JSON form for patterns with their own flags.
+
+### In a script or a build
+
+The exit code says how it went: 0 for the same behaviour, 1 for "behaves differently", 2 for "cannot be converted", 3 for an invalid pattern or wrong arguments. So this stops a build as soon as one pattern of the file is not fully portable:
+
+```sh
+node dist/cli.js --from python --to js --no-check --batch patterns.txt || exit 1
+```
+
+To accept patterns that behave differently but refuse the rest, test for 2 or more:
+
+```sh
+node dist/cli.js --from python --to js --no-check --batch patterns.txt
+[ $? -lt 2 ] || exit 1
+```
+
+With `--json` a script can read the details. `code` in a note is a stable name such as `dollar-newline`; the message text may be reworded. This prints only the converted pattern:
+
+```sh
+node dist/cli.js --from python --to js --json 'cat$' | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).code'
+```
+
+```text
+/cat(?=\n?$)/u
+```
+
+### In your own code
+
+```js
+import { convert } from './dist/index.js';
+
+const r = convert('cat$', { from: 'python', to: 'js' });
+if (r.pattern === null) console.error(r.notes[0].message);
+else console.log(r.code); // /cat(?=\n?$)/u
+```
+
+See [Library](#library) for the fields and the other functions.
+
+### Which target to choose
+
+| Your code runs on | `--to` |
+| --- | --- |
+| A browser, Node, Deno or Bun | `js` |
+| Python with `import re` | `python` |
+| Python with `import regex` ([on PyPI](https://pypi.org/project/regex/)) | `pyregex`. Use it when `python` is refused because of `\p{...}` or a lookbehind of varying length |
+| PHP, nginx, `grep -P` or anything else built on PCRE2 | `pcre2` |
+| Java or another language on the JVM that uses `java.util.regex` | `java` |
+
+### When something goes wrong
+
+| You see | Reason |
+| --- | --- |
+| `invalid pattern: ... (at position 4)` | The pattern is not valid in the language given with `--from`. Positions count from 0 |
+| The shell changed the pattern, or reports an event not found | Use single quotes, or pass the pattern on standard input with `-` |
+| An unknown option error for a pattern that starts with `-` | Put `--` before the pattern |
+| `CANNOT CONVERT` | See [Known limits](#known-limits) for what has no equivalent |
+| A warning that the pattern can be very slow | See [Slow patterns](#slow-patterns). `--no-check` skips the check |
 
 ## Command line
 
@@ -354,17 +221,17 @@ node dist/cli.js --from python --to js 'cat$'
 | Option | Meaning |
 | --- | --- |
 | `-f`, `--from` | Source flavour: `js`, `python` or `pcre2` |
-| `-t`, `--to` | Target flavour: the same names, or `java` |
+| `-t`, `--to` | Target flavour: the same names, or `java` or `pyregex` |
 | `-F`, `--flags` | Flags of the source pattern, for example `im` |
 | `-r`, `--replace` | A replacement string to convert as well |
-| `-x`, `--text` | Sample text. Prints the matches before and after, from the simulator. Java matches are not simulated |
+| `-x`, `--text` | Sample text. Prints the matches before and after, from the simulator. Java and `pyregex` matches are not simulated |
 | `-b`, `--batch` | Convert every pattern in a file and print one row for each. See [Many patterns at once](#many-patterns-at-once) |
 | `--json` | Print the whole result as JSON |
 | `--no-check` | Skip the backtracking check |
 | `-h`, `--help` | Show the help |
 
 - Other names for the flavours: `javascript` and `ecmascript` for `js`, `py` for `python`, `pcre` and `php` for `pcre2`.
-- `java` works with `--to` only. `--from java` is refused, because the tool cannot read Java patterns yet.
+- `java` and `pyregex` work with `--to` only, because the tool cannot read those patterns. `regex` and `python-regex` are other names for `pyregex`.
 - For JavaScript and PCRE2 you can write `/pattern/flags` instead of using `--flags`. If you pass `--flags`, the slashes are read as part of the pattern.
 - Flags are the letters each language uses. PCRE2 flags follow PHP's modifiers: `u` means UTF plus Unicode properties, `D` is dollar-end-only, `A` is anchored and `U` is ungreedy.
 - Use `-` as the pattern to read it from standard input. One newline at the end is dropped.
@@ -449,7 +316,7 @@ r.notes[0].spans; // [ [ 4, 6 ] ]: the note is about pattern.slice(4, 6), which 
 r.witness.input; // 'b'
 ```
 
-`to` can also be `'java'`. `from` cannot.
+`to` can also be `'java'` or `'pyregex'`. `from` cannot.
 
 `r.pattern` is `null` when the pattern cannot be converted. An invalid pattern throws `RegexSyntaxError`.
 
@@ -534,47 +401,44 @@ Four things cannot be made the same and get a "behaves differently" note:
 
 On Java 17 and older, a backreference that ignores case throws an exception when the group holds a character outside the BMP. The tool says so in a note when your pattern has such a backreference.
 
-## How it is tested
+## Python's regex module as a target
 
-`npm test` runs patterns on Node, on `python3` and on the PCRE2 library, before and after conversion, and compares every match position and every group. When a JDK is installed, the Java output is run on `java.util.regex` in the same way.
-
-- A corpus of 637 pattern and flag combinations in [test/corpus.ts](test/corpus.ts), each converted to the other two flavours and to Java, and run on about 12 inputs.
-- 3,000 random patterns per run from a fixed seed. `npm run fuzz -- 3000 7` runs 3,000 per flavour with another seed.
-- 450 valid and invalid patterns, most of them in [test/syntax.txt](test/syntax.txt), to confirm that the tool rejects what the engines reject and that its output compiles.
-- Character classes and case folding for every assigned code point.
-- Every example shown to a user is run to confirm that it does show a difference.
-- Fixed cases for batch mode, for the marks under each note and for Java output, in [test/features.test.ts](test/features.test.ts). These need only Node.
-
-A test fails if a result differs and the conversion had no "behaves differently" note.
-
-- The pages under docs/ are checked against the code: every option and export must be described, and the printed examples must be what the tool prints.
-
-You need `python3` and the PCRE2 library (`brew install pcre2` or `apt install libpcre2-8-0`; 10.43 or newer). For the Java checks you also need a JDK, 11 or newer, with `javac` and `java` on the path or `JAVA_HOME` set. Without one the Java checks are skipped, and the first test says so.
+[`regex`](https://pypi.org/project/regex/) is a module you install next to Python's own `re`. It knows `\p{...}` and lookbehinds of any length, so many patterns that `--to python` refuses can go there:
 
 ```sh
-npm test                                   # type check, then every suite
-node --test test/convert.test.ts           # one suite; this one needs only Node
-node --test test/features.test.ts          # batch mode, marks and Java output; needs only Node
-npm run fuzz -- 3000 7                     # 3,000 random patterns per flavour, seed 7
+node dist/cli.js --from js --to pyregex '/(?<=\$\s?)\p{Lu}{3}/u'
 ```
 
-## Configuration
+```text
+regex.compile(r"(?<=\$[\t-\r \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]?)\p{Lu}{3}")
 
-The tool has no configuration file and reads no environment variables. Everything is an option of the command or of `convert()`.
+REWRITTEN SAFELY  \s covers a slightly different list of characters in JavaScript and Python regex (for example U+FEFF, U+0085 and U+001C). The list from JavaScript was written out.
+  (?<=\$\s?)\p{Lu}{3}
+        ^^
+```
 
-The tests read three environment variables, for running against other engine versions:
+It looks like `re`, but some things mean something else:
 
-| Variable | Meaning | Default |
+| Topic | What the module does | What the tool does |
 | --- | --- | --- |
-| `PYTHON` | The Python to run | `python3` |
-| `PCRE2_LIB` | Path to the PCRE2 8-bit library file | Found by the system's library search, then two usual install paths |
-| `JAVA_HOME` | The JDK whose `bin/javac` and `bin/java` to run | `javac` and `java` from the path |
+| `\w` `\b` `\s` | Its lists include accent marks and leave out some numbers | Writes the list of the source, or sets `regex.ASCII` where that is the same |
+| `i` flag | `i` also matches `İ`, and `I` also matches `ı` | Writes those letters out when the source does not agree |
+| `(?i:...)` inside a choice | `(?i:s)\|[^A-Za-z]/` misses a match that is there | Writes both cases out |
+| `[^\d\D]` and the like | Version 2026.9 reads it as any character, or stops with an internal error | Writes the set as a lookahead instead |
+| `\z` | Not known | `\Z` |
+| Sticky `y`, `A` and `\G` | `\G` pins a match to where the search starts | Puts `\G` in front |
+| `a{e}` | Allows one typing error | Escapes the braces when the source means plain text |
+| Lookbehind | Any length, matched from right to left as in JavaScript | Kept as it is |
+
+Three things cannot be made the same and get a "behaves differently" note: a group inside a loop that is used by a backreference, when the loop can split the text in more than one way, as in `(\w+)*\1`; loops over an empty match, coming from JavaScript or PCRE2; and a sticky pattern after an empty match.
+
+The output is checked on versions 2.5.148 and 2026.9.29 of the module. Like Java, it is a target only: matches are not simulated, and `--from pyregex` is refused. `regex` and `python-regex` are accepted as other names for `pyregex`.
 
 ## What is simulated
 
 - JavaScript matches on the web page come from your browser's own engine.
 - Python and PCRE2 matches, on the web page and from `--text`, come from a simulator in this project and not from those engines. The tests compare the simulator with real Python and real PCRE2.
-- Java matches are not simulated and not run anywhere by the tool. The web page and `--text` show the source side only, and no input for the whole pattern is searched for. The notes and their small examples still apply; the tests run those examples on real Java.
+- Java and `regex` matches are not simulated and not run anywhere by the tool. The web page and `--text` show the source side only, and no input for the whole pattern is searched for. The notes and their small examples still apply; the tests run those examples on the real engines.
 - The backtracking check is done by recheck, which reads JavaScript only. Other flavours are converted to JavaScript first, so the check is about the converted pattern.
 
 ## Known limits
@@ -583,14 +447,15 @@ Not supported, and refused with a reason:
 
 - PCRE2 recursion, subroutine calls, control verbs such as `(*SKIP)`, callouts, branch reset `(?|...)`, duplicate group names, `\K`, `\X`, `\C`, references to a group that has not finished, and the `(?a)` and `(?r)` options
 - JavaScript `v` flag set operations and nested classes
-- `\p{...}` towards Python, unless the property is a short list
+- `\p{...}` towards Python's `re`, unless the property is a short list. `--to pyregex` keeps them
 - `\N{NAME}` and the `L` flag in Python
 - Lookbehinds with backreferences, or with groups of varying length, to or from JavaScript
-- Java as a source. Towards Java: conditionals, script extensions, binary properties that Java does not have, and lookbehinds without a maximum length or with a backreference
+- Java and Python's `regex` module as a source
+- Towards Java: conditionals, script extensions, binary properties that Java does not have, and lookbehinds without a maximum length or with a backreference
 
 Good to know:
 
-- Results are for Python 3.11+, PCRE2 10.43+ and Java 11+. Syntax follows the newest versions, so a few things are accepted that older ones reject (`\z` needs Python 3.14, group names over 32 characters need PCRE2 10.44). `\B` in an empty string follows Python 3.14.
+- Results are for Python 3.11+, PCRE2 10.43+, Java 11+ and `regex` 2.5+. Syntax follows the newest versions, so a few things are accepted that older ones reject (`\z` needs Python 3.14, group names over 32 characters need PCRE2 10.44). `\B` in an empty string follows Python 3.14.
 - Engines ship different Unicode versions, so newly added characters can differ.
 - With `i`, JavaScript treats U+0345 (a combining Greek mark) as a letter. This one is not reported.
 - PCRE2 has an optimisation called auto-possessification that is meant to be invisible but changes some results. In 10.49, `/.*\R/` does not match `"1\r"`, and `/ *(?>(?:xy)?) /` does not match two spaces. For PCRE2 patterns the tool follows the documented meaning, and it adds `(*NO_AUTO_POSSESS)` where its own output could be affected.
@@ -598,6 +463,98 @@ Good to know:
 - Patterns are checked for validity by this tool's own parser for Python and PCRE2, and by the running engine for JavaScript. Limits that depend on how an engine was built, such as the size of a compiled pattern, are not checked.
 
 For stepping through a match, use [regex101](https://regex101.com/).
+
+## Architecture and design
+
+regex-port is one converter with three ways in: a web page, a command line tool and a library. There is no server and no database. The page runs entirely in the browser, and the command line tool runs entirely on your machine.
+
+### Architecture diagram
+
+The figures here are draw.io files in [docs/diagrams/](docs/diagrams/). To change one, open the `.drawio` file at https://app.diagrams.net or in the desktop app, save it uncompressed, and run `npm run diagrams` to draw the SVG again.
+
+![Architecture: the web page, the command line tool and your own code all use one converter core](docs/diagrams/architecture.svg)
+
+[Edit in draw.io](docs/diagrams/architecture.drawio)
+
+- **Web page** (`web/index.html`, `web/app.ts`, `web/style.css`): the form, the notes and the match tables. It does no heavy work itself.
+- **Web workers** (`web/worker.ts`): one script, started four times: one converts, two match the sample text (source side and target side) and one runs the backtracking check. Each has a time limit, and the page stops and restarts a worker that runs too long or whose answer is no longer wanted.
+- **Address bar**: the page keeps what you typed in the part of the URL after `#`, so a link reopens the same conversion. That part of a URL is not sent to the web server.
+- **Command line tool** (`src/cli.ts`): reads the options, one pattern or a batch file, calls the library and prints text or JSON.
+- **Library entry** (`src/index.ts`): `convert()`, which ties the parts below together, plus `toCode()` and `underline()`.
+- **Parser** (`src/parse.ts`): one parser for the three source flavours. It checks that the pattern is valid and produces a tree that records what each part matches.
+- **Writer** (`src/generate.ts`, helped by `src/analyse.ts`): writes the tree in the target flavour and collects the notes. Java and Python's `regex` module exist only here, as targets.
+- **Replacement strings** (`src/replacement.ts`): reads a replacement string in the source flavour and writes it in the target one.
+- **Simulator** (`src/simulate.ts`): a small backtracking matcher that follows the rules of JavaScript, Python and PCRE2. It shows Python and PCRE2 matches without those engines being installed.
+- **Difference search** (`src/witness.ts`): runs the source and converted patterns on generated inputs in the simulator and returns one on which they differ.
+- **Character tables** (`src/charset.ts`, `src/props.ts`): what `\w`, `\s`, `\d` and `\p{...}` stand for in each engine, and which letters count as the same when case is ignored.
+- **Backtracking check** (`src/backtracking.ts`): converts the pattern to JavaScript and hands it to recheck, which is bundled and loaded only when the check runs.
+- **Build script** (`scripts/build.mjs`): bundles the library and the command line tool into `dist/`, and the page, the worker and the `docs/` pages into `site/`.
+- **GitHub Pages**: serves the files in `site/`. It only delivers files; it receives no patterns or text.
+- **Tests** (`test/`): the only place where real Python, its `regex` module, PCRE2 and Java are run. The tool itself never starts another program.
+
+### Main flows
+
+What happens to one pattern:
+
+![Steps: read, tree of meaning, write, result, and what happens when a step cannot go on](docs/diagrams/conversion.svg)
+
+[Edit in draw.io](docs/diagrams/conversion.drawio)
+
+Converting a pattern on the web page:
+
+![Sequence: you type a pattern, workers convert it, match the sample text and check it, and the page shows the results](docs/diagrams/flow-web.svg)
+
+[Edit in draw.io](docs/diagrams/flow-web.drawio)
+
+Converting a file of patterns on the command line:
+
+![Sequence: the command line tool reads the batch file, converts and checks each pattern, and prints rows and an exit code](docs/diagrams/flow-batch.svg)
+
+[Edit in draw.io](docs/diagrams/flow-batch.drawio)
+
+### Data model
+
+There is no database. Everything is held in memory for the length of one conversion. These are the structures the code passes around:
+
+![Data model: options, the parsed tree, the conversion with its notes and examples, and the replacement pieces](docs/diagrams/data-model.svg)
+
+[Edit in draw.io](docs/diagrams/data-model.drawio)
+
+- **Node** has one of fifteen kinds: `empty`, `never`, `char`, `set`, `dot`, `assert`, `wordb`, `group`, `atomic`, `look`, `quant`, `backref`, `cond`, `seq` and `alt`. A node says what it matches, so `$` in Python and `$` in JavaScript become `assert` nodes of different kinds (`eosnl` and `eos`).
+- **Note** is the unit of explanation. `code` is a stable name such as `dollar-newline`; `spans` point back into the source pattern.
+- **Match** is a list: entry 0 is the whole match and entry `n` is group `n`.
+
+Where state is kept:
+
+| Place | What is kept | For how long |
+| --- | --- | --- |
+| Memory | The tree, the notes and the result | One call of `convert()` |
+| URL hash on the web page | `from`, `to`, `pattern`, `flags`, `replacement` and `text` | Until the page is closed or the link is shared |
+| Nowhere else | The page uses no cookies, no local storage and no requests after loading | |
+
+Files read and written:
+
+| File | Read or written by | Format |
+| --- | --- | --- |
+| Batch text file, or standard input | Command line tool, read | One pattern on each line; empty lines are skipped |
+| Batch `.json` file | Command line tool, read | A list of strings, or of objects with `pattern` and optional `flags`, `replacement` and `name` |
+| Standard output | Command line tool, written | Text, or JSON with `--json` |
+| `dist/` and `site/` | Build script, written | Bundled JavaScript, type files and the static page |
+
+The tool writes no other files and reads no configuration file.
+
+### Design decisions
+
+- **A tree of meaning, not of syntax.** The parser records what each part matches. The writer then never has to know how the source language spelled it, and adding a target means writing one more output form.
+- **Refuse instead of guess.** When there is no exact form and no honest note to give, the result has no pattern at all. A wrong pattern that compiles is worse than none.
+- **Three kinds of note with stable codes.** Scripts can act on `code` and on the exit code, while the message text stays free to be reworded.
+- **The writer tries more than one flag setting.** For each target it writes the pattern with and without Unicode mode and keeps the one with the fewest differences.
+- **A simulator instead of bundled engines.** It keeps the page small and lets the tool search for an input on which two patterns differ. The cost is that it has to be checked against the real engines, which the tests do.
+- **Heavy work runs in web workers.** A pattern can take very long to match, and a worker can be stopped where the page itself cannot.
+- **State lives in the URL hash.** A conversion can be shared as a link, and the hash is never sent to a server, so sharing does not break the promise that nothing leaves the browser.
+- **The backtracking check is a separate entry.** recheck is much larger than the converter, so it is loaded only when the check is asked for.
+- **Java and `regex` are targets only.** Writing them needs the writer alone. Reading them would need their rules in the parser and the simulator as well. `canRead()` in `src/ast.ts` is the one place that says which flavours can be read.
+- **No runtime dependencies in the converter.** The library works in a browser, in Node and in a worker without any setup.
 
 ## Project layout
 
@@ -611,9 +568,10 @@ For stepping through a match, use [regex101](https://regex101.com/).
 | `src/replacement.ts` | Replacement strings |
 | `src/index.ts`, `src/backtracking.ts`, `src/cli.ts` | The library, the backtracking check and the command line tool |
 | `web/` | The web page |
-| `docs/` | The documentation pages |
-| `test/` | The corpus, the random pattern generator, and the programs that run Python, PCRE2 and Java (`test/engines/`) |
+| `docs/` | The documentation pages, and the figures as draw.io files and SVG in `docs/diagrams/` |
+| `test/` | The corpus, the random pattern generator, and the programs that run Python, `regex`, PCRE2 and Java (`test/engines/`) |
 | `scripts/build.mjs` | Builds `dist/` (library and command line tool) and `site/` (web page and docs) |
+| `scripts/diagrams.mjs` | Draws the SVG files from the draw.io files |
 
 ## Development
 
@@ -621,6 +579,7 @@ For stepping through a match, use [regex101](https://regex101.com/).
 npm ci          # installs, then builds dist/ and site/
 npm test
 npm run build
+npm run diagrams   # after changing a .drawio file
 ```
 
 To look at the web page and the documentation locally, serve the built folder and open http://127.0.0.1:4731/ in a browser:
@@ -628,6 +587,45 @@ To look at the web page and the documentation locally, serve the built folder an
 ```sh
 python3 -m http.server 4731 --bind 127.0.0.1 --directory site
 ```
+
+## How it is tested
+
+`npm test` runs patterns on Node, on `python3` and on the PCRE2 library, before and after conversion, and compares every match position and every group. When a JDK is installed, the Java output is run on `java.util.regex` in the same way, and when the `regex` module is installed, so is the output for it.
+
+- A corpus of 643 pattern and flag combinations in [test/corpus.ts](test/corpus.ts), each converted to the other two flavours, to Java and to `regex`, and run on about 12 inputs.
+- 3,000 random patterns per run from a fixed seed. `npm run fuzz -- 3000 7` runs 3,000 per flavour with another seed.
+- 450 valid and invalid patterns, most of them in [test/syntax.txt](test/syntax.txt), to confirm that the tool rejects what the engines reject and that its output compiles.
+- Character classes and case folding for every assigned code point.
+- Every example shown to a user is run to confirm that it does show a difference.
+- Unit tests for each module, with expected values written by hand, in [test/unit.test.ts](test/unit.test.ts). These need only Node.
+- Fixed cases for batch mode, for the marks under each note and for Java and `regex` output, in [test/features.test.ts](test/features.test.ts). These need only Node.
+
+A test fails if a result differs and the conversion had no "behaves differently" note.
+
+- The pages under docs/ are checked against the code: every option and export must be described, and the printed examples, here and there, must be what the tool prints. The figures must match their draw.io files.
+
+You need `python3` and the PCRE2 library (`brew install pcre2` or `apt install libpcre2-8-0`; 10.43 or newer). For the Java checks you also need a JDK, 11 or newer, with `javac` and `java` on the path or `JAVA_HOME` set. Without one the Java checks are skipped, and the first test says so. For the `pyregex` checks, run `pip install regex`.
+
+```sh
+npm test                                   # type check, then every suite
+node --test test/convert.test.ts           # one suite; this one needs only Node
+node --test test/unit.test.ts              # each module by itself; needs only Node
+node --test test/features.test.ts          # batch mode, marks, Java and regex output; needs only Node
+npm run fuzz -- 3000 7                     # 3,000 random patterns per flavour, seed 7
+```
+
+## Configuration
+
+The tool has no configuration file and reads no environment variables. Everything is an option of the command or of `convert()`.
+
+The tests read four environment variables, for running against other engine versions:
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `PYTHON` | The Python to run | `python3` |
+| `PYTHON_REGEX` | The Python that has the `regex` module | The value of `PYTHON` |
+| `PCRE2_LIB` | Path to the PCRE2 8-bit library file | Found by the system's library search, then two usual install paths |
+| `JAVA_HOME` | The JDK whose `bin/javac` and `bin/java` to run | `javac` and `java` from the path |
 
 ## Decisions made for the owner to confirm
 
@@ -638,6 +636,8 @@ These were choices with more than one reasonable answer. Each is easy to change.
 | Which new engine first | Java, as a target only | A JDK was at hand to check every result on the real engine; Go was not. Reading Java patterns needs a parser of its own and is left for later |
 | Java versions | Output is meant for Java 11 and newer | Java 8 can start a match in the middle of an emoji in ways the marker does not fix. 11, 17 and 21 were tested |
 | Java flags | Never `UNICODE_CASE` or `UNICODE_CHARACTER_CLASS` | Their rules match none of the three source languages, so lists are written out instead. The output is longer but means the same |
+| Name of the `regex` target | `pyregex`, with `regex` and `python-regex` as other names | `regex` alone could be read as "any regex" |
+| `regex` module | A target only, with word and space lists written out | The same reason as for Java: reading needs a parser and a simulator of its own. Its own `\w` and `\b` match none of the source languages |
 | Batch option name | `--batch <file>`, short `-b` | Says what it does; `--file` could be read as "the pattern is in this file" |
 | Batch file format | One pattern on each line, or a `.json` list chosen by the file name | Lines are the easiest to produce with `grep`. No comment syntax, because `#` can start a pattern |
 | Batch exit code | The highest code any pattern would give | A build script can fail on "anything not clean" with one check |

@@ -8,6 +8,8 @@ import type { Match, Target } from '../src/index.ts';
 
 const script = fileURLToPath(new URL('./engines/engines.py', import.meta.url));
 const python = process.env.PYTHON ?? 'python3';
+/** The Python that has the third-party regex module, when that is not the one under test. */
+const pythonRegex = process.env.PYTHON_REGEX ?? python;
 
 export type Job = { flavour: Target; pattern: string; flags: string; input: string; replacement?: string; noAutoPossess?: boolean };
 export type Result = { matches?: Match[]; output?: string; error?: string };
@@ -48,6 +50,33 @@ const runJs = (j: Job): Result => {
   }
 };
 
+// --- Python ---
+
+const runPython = (exe: string, jobs: Job[]): Result[] => {
+  const dir = mkdtempSync(join(tmpdir(), 'regex-port-'));
+  try {
+    const file = join(dir, 'jobs.json');
+    writeFileSync(file, JSON.stringify(jobs.map(({ flavour, ...rest }) => ({ engine: flavour, ...rest }))));
+    const r = spawnSync(exe, [script, file], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 30 });
+    if (r.status !== 0) throw new Error(`engines.py failed: ${r.stderr}`);
+    return JSON.parse(r.stdout) as Result[];
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+};
+
+let regexVersion: [version: string, unicode: string] | null | undefined;
+/** The version and Unicode version of the regex module, or null when it is not installed. Its checks are then skipped. */
+const pyRegex = (): [string, string] | null => {
+  if (regexVersion === undefined) {
+    const r = spawnSync(pythonRegex, ['-c', 'import regex\nnew = lambda c: regex.match(r"\\p{Assigned}", c)\nprint(regex.__version__, 17 if new("\\u20c1") else 16 if new("\\u1c89") else 15)'], { encoding: 'utf8' });
+    if (r.error && process.env.PYTHON_REGEX) throw r.error;
+    regexVersion = r.status === 0 ? (r.stdout.trim().split(' ') as [string, string]) : null;
+  }
+  return regexVersion;
+};
+export const hasPyRegex = (): boolean => pyRegex() !== null;
+
 // --- Java ---
 
 const javaSource = fileURLToPath(new URL('./engines/JavaEngine.java', import.meta.url));
@@ -85,9 +114,11 @@ export const run = (jobs: Job[]): Result[] => {
   const out: Result[] = new Array(jobs.length);
   const remote: { at: number; job: Job }[] = [];
   const java: { at: number; job: Job }[] = [];
+  const regex: { at: number; job: Job }[] = [];
   jobs.forEach((job, at) => {
     if (job.flavour === 'js') out[at] = runJs(job);
     else if (job.flavour === 'java') java.push({ at, job });
+    else if (job.flavour === 'pyregex') regex.push({ at, job });
     else remote.push({ at, job });
   });
   const place = (list: { at: number; job: Job }[], results: Result[]) =>
@@ -101,16 +132,8 @@ export const run = (jobs: Job[]): Result[] => {
       out[at] = res;
     });
   if (java.length) place(java, runJava(java.map((j) => j.job)));
-  if (remote.length) {
-    const payload = JSON.stringify(remote.map(({ job: { flavour, ...rest } }) => ({ engine: flavour, ...rest })));
-    const dir = mkdtempSync(join(tmpdir(), 'regex-port-'));
-    const file = join(dir, 'jobs.json');
-    writeFileSync(file, payload);
-    const r = spawnSync(python, [script, file], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 30 });
-    rmSync(dir, { recursive: true });
-    if (r.status !== 0) throw new Error(`engines.py failed: ${r.stderr}`);
-    place(remote, JSON.parse(r.stdout) as Result[]);
-  }
+  if (regex.length) place(regex, runPython(pythonRegex, regex.map((j) => j.job)));
+  if (remote.length) place(remote, runPython(python, remote.map((j) => j.job)));
   return out;
 };
 
@@ -118,5 +141,6 @@ export const versions = (): Record<string, string> => ({
   node: process.version,
   nodeUnicode: process.versions.unicode!,
   ...(JSON.parse(spawnSync(python, [script, '--version'], { encoding: 'utf8' }).stdout) as Record<string, string>),
+  ...(hasPyRegex() ? { pyregex: pyRegex()![0], pyregexUnicode: pyRegex()![1] } : {}),
   ...(hasJava() ? (JSON.parse(spawnSync(javaBin('java'), ['-cp', javaDir()!, 'JavaEngine', '--version'], { encoding: 'utf8' }).stdout) as Record<string, string>) : {}),
 });

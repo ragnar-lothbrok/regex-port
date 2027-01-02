@@ -1,4 +1,4 @@
-/** Compares conversions with the real engines: Node, Python re, PCRE2 and, when a JDK is installed, Java. */
+/** Compares conversions with the real engines: Node, Python re, PCRE2 and, when they are installed, Java and Python's regex module. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { type Conversion, type Flavour, type Target, convert } from '../src/index.ts';
@@ -7,13 +7,14 @@ import { itemMatches, variants } from '../src/charset.ts';
 import { align } from '../src/witness.ts';
 import { corpus, replacements } from './corpus.ts';
 import { type Failure, TARGETS, check, randomCases } from './fuzz.ts';
-import { type Job, hasJava, needsPlainPcre, run, versions } from './harness.ts';
+import { type Job, hasJava, hasPyRegex, needsPlainPcre, run, versions } from './harness.ts';
 
 const report = (failures: Failure[]) => failures.slice(0, 10).map((f) => JSON.stringify(f)).join('\n');
 
 test('engines', (t) => {
   t.diagnostic(JSON.stringify(versions()));
   if (!hasJava()) t.diagnostic('No JDK found: conversions to Java are not checked in this run.');
+  if (!hasPyRegex()) t.diagnostic('The regex module is not installed for this Python: conversions to pyregex are not checked in this run.');
 });
 
 test('character lists and case folding match the engines for every code point', (t) => {
@@ -33,6 +34,10 @@ test('character lists and case folding match the engines for every code point', 
   }
   expect.push(['js', '\\w', 'iu', item('w', 'jsiu')], ['pcre2', '\\h', 'u', item('h', 'uni')], ['pcre2', '\\v', 'u', item('v', 'uni')]);
   if (hasJava()) expect.push(['java', '\\d', '', item('d', 'ascii')], ['java', '\\w', '', item('w', 'ascii')], ['java', '\\s', '', item('s', 'ascii')], ['java', '\\h', '', item('h', 'uni')], ['java', '\\v', '', item('v', 'uni')]);
+  if (hasPyRegex()) {
+    for (const k of ['d', 'w', 's'] as const) expect.push(['pyregex', `\\${k}`, 'a', item(k, 'ascii')]);
+    if (newEnough('pyregexUnicode')) expect.push(['pyregex', '\\d', '', item('d', 'uni')]);
+  }
   const res = run(expect.map(([flavour, p, flags]) => ({ flavour, pattern: `${p}+`, flags, input })));
   expect.forEach(([flavour, p, flags, it], i) => {
     const hit = new Uint8Array(input.length);
@@ -46,6 +51,8 @@ test('character lists and case folding match the engines for every code point', 
   const all = cased.join('');
   const folds: [Target, string, Fold, RegExp | null][] = [['js', 'i', 'js', null], ['js', 'iu', 'uni', null]];
   if (hasJava()) folds.push(['java', 'i', 'ascii', null]);
+  if (hasPyRegex()) folds.push(['pyregex', 'ia', 'ascii', null]);
+  if (hasPyRegex() && newEnough('pyregexUnicode')) folds.push(['pyregex', 'i', 'pyregex', null]);
   if (newEnough('pythonUnicode')) folds.push(['python', 'i', 'py', null]);
   if (newEnough('pcre2Unicode')) folds.push(['pcre2', 'iu', 'uni', null]);
   for (const [flavour, flags, fold] of folds) {
@@ -63,7 +70,7 @@ test('character lists and case folding match the engines for every code point', 
 test('corpus: no silent difference in any direction', (t) => {
   const v = versions();
   // Script lists change between Unicode versions, so compare them only on engines as new as Node.
-  const current = [v.pcre2Unicode!, ...(v.javaUnicode ? [v.javaUnicode] : [])].every((u) => Number(u.split('.')[0]) >= Number(v.nodeUnicode!.split('.')[0]));
+  const current = [v.pcre2Unicode!, ...(v.javaUnicode ? [v.javaUnicode] : []), ...(v.pyregexUnicode ? [v.pyregexUnicode] : [])].every((u) => Number(u.split('.')[0]) >= Number(v.nodeUnicode!.split('.')[0]));
   const { failures, stats } = check(corpus.filter((c) => current || !/Greek/.test(c.pattern)), 12, 1);
   t.diagnostic(`${corpus.length} corpus patterns: ${JSON.stringify(stats)}`);
   assert.equal(failures.length, 0, report(failures));
@@ -142,5 +149,5 @@ test('replacement strings give the same output', () => {
     assert.equal(res[2 * i]!.error, undefined, label);
     assert.deepEqual(res[2 * i + 1], res[2 * i], label);
   });
-  assert.deepEqual(blocked, ["js>python [$`|$']", ...(hasJava() ? ["js>java [$`|$']"] : [])]);
+  assert.deepEqual(blocked, ["js>python [$`|$']", ...(hasJava() ? ["js>java [$`|$']"] : []), ...(hasPyRegex() ? ["js>pyregex [$`|$']"] : [])]);
 });

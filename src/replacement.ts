@@ -89,14 +89,14 @@ export const writeReplacement = (pieces: Piece[], target: Target, groups: number
   let out = '';
   for (const p of pieces) {
     if (p.t === 'text' && target === 'java') out += (/\$\d+$/.test(out) && /^\d/.test(p.s) ? '\\' : '') + p.s.replace(/[\\$]/g, '\\$&'); // "\0" keeps a digit apart from "$1"
-    else if (p.t === 'text') out += target === 'python' ? p.s.replace(/\\/g, '\\\\') : p.s.replace(/\$/g, '$$$$');
+    else if (p.t === 'text') out += target === 'python' || target === 'pyregex' ? p.s.replace(/\\/g, '\\\\') : p.s.replace(/\$/g, '$$$$');
     else if (p.t === 'group') {
       const n = groups[p.n] ?? p.n;
-      if (target === 'python') out += `\\g<${n}>`;
+      if (target === 'python' || target === 'pyregex') out += `\\g<${n}>`;
       else if (target === 'pcre2') out += `\${${n}}`;
       else if (target === 'java') out += `$${n}`;
       else out += n === 0 ? '$&' : `$${String(n).padStart(2, '0')}`;
-    } else if (target === 'python' || target === 'java' || (p.t === 'input' && target === 'js')) {
+    } else if (target === 'python' || target === 'pyregex' || target === 'java' || (p.t === 'input' && target === 'js')) {
       const what = p.t === 'before' ? 'the text before the match' : p.t === 'after' ? 'the text after the match' : 'the whole input';
       note({ kind: 'cannot', code: 'replacement', message: `${flavourName(target)} replacement strings cannot insert ${what}. Pass a function instead of a string.` });
     } else {

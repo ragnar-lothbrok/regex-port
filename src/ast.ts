@@ -5,11 +5,14 @@
  */
 export type Flavour = 'js' | 'python' | 'pcre2';
 
-/** What a pattern can be converted to. Java is written but not read. */
-export type Target = Flavour | 'java';
+/** What a pattern can be converted to. Java and Python's third-party regex module ("pyregex") are written but not read. */
+export type Target = Flavour | 'java' | 'pyregex';
+
+/** The flavours that can be parsed and simulated. */
+export const canRead = (t: Target): t is Flavour => t !== 'java' && t !== 'pyregex';
 
 /** Which characters count as "the same letter" when ignoring case. */
-export type Fold = 'ascii' | 'js' | 'uni' | 'py' | 'pylow'; // pylow: Python backreferences
+export type Fold = 'ascii' | 'js' | 'uni' | 'py' | 'pylow' | 'pyregex'; // pylow: Python backreferences
 
 /** Which characters a shorthand such as \w stands for. */
 export type EscMode = 'ascii' | 'js' | 'jsiu' | 'uni' | 'py' | 'pcre';

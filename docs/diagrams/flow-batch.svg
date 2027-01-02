@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 592" width="1100" height="592" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<title>Converting a file of patterns on the command line</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#4b5563"/></marker></defs>
+<rect width="1100" height="592" fill="#fff"/>
+<polyline points="80,100 80,577" fill="none" stroke="#4b5563" stroke-dasharray="5 4"/>
+<polyline points="315,100 315,577" fill="none" stroke="#4b5563" stroke-dasharray="5 4"/>
+<polyline points="550,100 550,577" fill="none" stroke="#4b5563" stroke-dasharray="5 4"/>
+<polyline points="785,100 785,577" fill="none" stroke="#4b5563" stroke-dasharray="5 4"/>
+<polyline points="1020,100 1020,577" fill="none" stroke="#4b5563" stroke-dasharray="5 4"/>
+<rect x="10" y="54" width="140" height="46" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="80" y="81.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">You</text>
+<rect x="245" y="54" width="140" height="46" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="315" y="81.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Command line tool</text>
+<rect x="480" y="54" width="140" height="46" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="550" y="81.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Batch file</text>
+<rect x="715" y="54" width="140" height="46" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="785" y="81.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Library</text>
+<rect x="950" y="54" width="140" height="46" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
+<text x="1020" y="81.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Backtracking check</text>
+<polyline points="80,136 315,136" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="315,178 550,178" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="550,220 315,220" fill="none" stroke="#4b5563" stroke-dasharray="5 4" marker-end="url(#a)"/>
+<rect x="20" y="242" width="1060" height="28" rx="7" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="550" y="260.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">For each pattern</text>
+<polyline points="315,304 785,304" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="785,346 315,346" fill="none" stroke="#4b5563" stroke-dasharray="5 4" marker-end="url(#a)"/>
+<polyline points="315,388 1020,388" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
+<polyline points="1020,430 315,430" fill="none" stroke="#4b5563" stroke-dasharray="5 4" marker-end="url(#a)"/>
+<rect x="20" y="452" width="1060" height="28" rx="7" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="550" y="470.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">After the last pattern</text>
+<polyline points="315,514 80,514" fill="none" stroke="#4b5563" stroke-dasharray="5 4" marker-end="url(#a)"/>
+<polyline points="315,556 80,556" fill="none" stroke="#4b5563" stroke-dasharray="5 4" marker-end="url(#a)"/>
+<text x="22" y="30.12" text-anchor="start" font-size="17" fill="#1f2937" font-weight="600">Converting a file of patterns on the command line</text>
+<text x="197.5" y="131" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">--batch patterns.txt</text>
+<text x="432.5" y="173" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">read</text>
+<text x="432.5" y="215" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">lines or a JSON list</text>
+<text x="550" y="299" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">convert(pattern, options)</text>
+<text x="550" y="341" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">result, or a syntax error for the row</text>
+<text x="667.5" y="383" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">checkBacktracking(), unless --no-check</text>
+<text x="667.5" y="425" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ok, warning or unknown</text>
+<text x="197.5" y="509" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">rows and summary</text>
+<text x="197.5" y="551" text-anchor="middle" font-size="11" fill="#374151" stroke="#fff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">worst exit code</text>
+</svg>
