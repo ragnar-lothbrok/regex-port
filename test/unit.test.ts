@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { alwaysSet, canBacktrack, captures, groupBodies, hasCapture, len, mayPreferEmpty, nullable, pcreLookbehindError, textKind } from '../src/analyse.ts';
-import { type Flavour, type Node, type Target, canRead, children, some, walk } from '../src/ast.ts';
+import { type Flavour, type Node, type Target, children, some, walk } from '../src/ast.ts';
 import { checkBacktracking } from '../src/backtracking.ts';
 import { MAX_CP, type Range, closeOver, complement, escContents, firstDifference, inRanges, itemMatches, normalise, variants } from '../src/charset.ts';
 import { FLAG_HELP, NotSimulated, RegexSyntaxError, StepLimit, convert, flavourName, parse, simulate, toCode } from '../src/index.ts';
@@ -28,7 +28,7 @@ const found = (pattern: string, flavour: Flavour, text: string, flags = flavour 
 // --- src/ast.ts and src/parse.ts ---
 
 test('ast: flavours that can be read, and walking a tree', () => {
-  assert.deepEqual((['js', 'python', 'pcre2', 'java', 'pyregex'] as Target[]).filter(canRead), [...ALL, 'java']);
+  for (const f of ['js', 'python', 'pcre2', 'java', 'pyregex'] as Flavour[]) assert.equal(parse('a', '', f).flavour, f);
   const n = tree('a(b|c)*');
   assert.deepEqual(kinds(n), ['seq', 'char', 'quant', 'group', 'alt', 'char', 'char']);
   let count = 0;
@@ -391,7 +391,7 @@ test('props: names are read and written per engine', () => {
 // --- src/replacement.ts ---
 
 test('replacement: every form is read', () => {
-  const two: Record<Flavour, string> = { js: '(?<y>a)(b)', python: '(?P<y>a)(b)', pcre2: '(?<y>a)(b)', java: '(?<y>a)(b)' };
+  const two: Record<Flavour, string> = { js: '(?<y>a)(b)', python: '(?P<y>a)(b)', pcre2: '(?<y>a)(b)', java: '(?<y>a)(b)', pyregex: '(?<y>a)(b)' };
   const read = (s: string, f: Flavour) => parseReplacement(s, f, parse(two[f], f === 'python' ? '' : 'u', f));
   const g = (n: number): Piece => ({ t: 'group', n });
   const t = (s: string): Piece => ({ t: 'text', s });

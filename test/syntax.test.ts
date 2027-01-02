@@ -23,7 +23,8 @@ const changed = (from: Flavour, pattern: string): boolean =>
 const v = versions();
 const minor = (engine: string) => Number(v[engine]!.split(/[. ]/)[1]);
 
-const sources: [Flavour, string][] = [['js', ''], ['js', 'u'], ['js', 'iu'], ['python', ''], ['python', 'x'], ['python', 'ia'], ['pcre2', ''], ['pcre2', 'u'], ['pcre2', 'ux'], ['pcre2', 'iu']];
+const sources: [Flavour, string][] = [['js', ''], ['js', 'u'], ['js', 'iu'], ['python', ''], ['python', 'x'], ['python', 'ia'], ['pcre2', ''], ['pcre2', 'u'], ['pcre2', 'ux'], ['pcre2', 'iu'],
+  ...(hasPyRegex() ? ([['pyregex', ''], ['pyregex', 'x'], ['pyregex', 'ia'], ['pyregex', 'V']] as [Flavour, string][]) : [])];
 
 test('syntax: the same patterns are valid here and in the engines, and all output compiles', (t) => {
   const wrong: string[] = [];
@@ -35,6 +36,7 @@ test('syntax: the same patterns are valid here and in the engines, and all outpu
       if (changed(from, pattern)) return;
       const label = `${from} /${pattern}/${flags}`;
       const error = real[i]!.error;
+      if (error?.startsWith('internal error')) return; // a crash in the regex module says nothing about the pattern
       try {
         const parsed = parse(pattern, flags, from);
         // Refused constructs are not checked any further, so an engine may call them invalid.

@@ -1,5 +1,5 @@
 /** Questions about a pattern tree that the converter needs answered. */
-import { type Node, children, some, walk } from './ast.ts';
+import { type Node, type Parsed, type SetItem, children, some, walk } from './ast.ts';
 
 export type Len = { min: number; max: number };
 
@@ -184,3 +184,27 @@ export const textKind = (n: Node): 'caseless' | 'ascii' | 'any' => {
   visit(n);
   return worst;
 };
+
+/** Whether the group is repeated itself, as in (a)*, and not a (?:...) around it. */
+export const repeatsGroup = (n: Extract<Node, { t: 'quant' }>): boolean => n.body.t === 'group' && n.span?.[0] === n.body.span?.[0];
+
+/** Java repeats a group like this in a quicker way, which does not record an extra pass that matches nothing: in ()*a the group stays unset. */
+export const emptyPassUnset = (n: Extract<Node, { t: 'quant' }>, inJava: boolean): boolean =>
+  (!inJava || repeatsGroup(n)) && n.kind === 'greedy' && n.max > 1 && n.max > n.min && n.body.t === 'group' && nullable(n.body) && !some(n.body, (x) => x.t === 'alt' || x.t === 'cond' || (x.t === 'quant' && x.min !== x.max));
+
+/**
+ * Java reads a lookbehind in UTF-16 units unless the pattern text has a character
+ * outside the BMP after it. That goes unnoticed when nothing in the lookbehind can
+ * match such a character, or when it is one "anything but" class: the second half
+ * of the pair then stands in for the whole character.
+ */
+export const astralSafe = (body: Node): boolean => {
+  const bmpItem = (x: SetItem) => (x.t === 'range' ? x.hi <= 0xffff : x.t === 'esc' ? !x.neg && (x.mode === 'ascii' || x.k === 'h' || x.k === 'v') : false);
+  const one = body.t === 'group' ? body.body : body;
+  if (one.t === 'dot' || (one.t === 'set' && one.neg && one.items.every(bmpItem) && !one.items.some((x) => x.t === 'range' && x.hi >= 0xd800 && x.lo <= 0xdfff))) return true;
+  return !some(body, (n) => n.t === 'dot' || n.t === 'backref' || (n.t === 'char' && n.cp > 0xffff) || (n.t === 'set' && (n.neg || !n.items.every(bmpItem))));
+};
+
+/** Whether a lookbehind of this Java pattern can start in the middle of an emoji. */
+export const halfBehind = (parsed: Parsed): boolean =>
+  some(parsed.node, (n) => n.t === 'look' && !n.ahead && !astralSafe(n.body) && (parsed.lastAstral ?? -1) < (n.at ?? n.span?.[0] ?? 0));

@@ -41,7 +41,7 @@
 <polyline points="615,290 615,236" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
 <polyline points="690,317 760,317" fill="none" stroke="#4b5563" marker-end="url(#a)"/>
 <rect x="540" y="410" width="110" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
-<text x="595" y="433.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Parser</text><text x="595" y="449.32" text-anchor="middle" font-size="12" fill="#1f2937">src/parser.ts, java.ts</text>
+<text x="595" y="425.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Parser</text><text x="595" y="441.32" text-anchor="middle" font-size="12" fill="#1f2937">parser.ts, java.ts,</text><text x="595" y="457.32" text-anchor="middle" font-size="12" fill="#1f2937">regexmod.ts</text>
 <rect x="670" y="410" width="120" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>
 <text x="730" y="433.32" text-anchor="middle" font-size="12" fill="#1f2937" font-weight="600">Writer</text><text x="730" y="449.32" text-anchor="middle" font-size="12" fill="#1f2937">src/generate.ts</text>
 <rect x="810" y="410" width="125" height="54" rx="7" fill="#dbeafe" stroke="#3b82f6"/>

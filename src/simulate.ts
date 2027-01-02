@@ -4,7 +4,7 @@
  * PCRE2 matches in the browser. The tests compare it with the real engines.
  */
 import { type Node, type Parsed, type SetItem, some } from './ast.ts';
-import { captures, groupBodies, len, nullable } from './analyse.ts';
+import { captures, emptyPassUnset, groupBodies, halfBehind, len, nullable } from './analyse.ts';
 import { itemMatches, variants } from './charset.ts';
 
 /** Where a match or a group lies in the text, or null for a group that did not take part. */
@@ -31,6 +31,8 @@ class Matcher {
   end = 0;
   js: boolean;
   java: boolean;
+  /** Python's regex module. */
+  rx: boolean;
   groups: Map<number, Node>;
 
   constructor(parsed: Parsed, input: string, limit: number) {
@@ -38,6 +40,7 @@ class Matcher {
     this.limit = limit;
     this.js = parsed.flavour === 'js';
     this.java = parsed.flavour === 'java';
+    this.rx = parsed.flavour === 'pyregex';
     this.groups = groupBodies(parsed.node).set(0, parsed.node);
     if (parsed.unit === 'utf16') {
       for (let i = 0; i < input.length; i++) this.push(input.charCodeAt(i), i);
@@ -126,7 +129,7 @@ class Matcher {
       case 'group':
         return this.m(n.body, pos, caps, back, (p, c) => {
           const next = c.slice();
-          next[n.n] = back ? [p, pos] : [pos, p];
+          next[this.real(n.n)] = back ? [p, pos] : [pos, p];
           return k(p, next);
         });
       case 'seq': {
@@ -150,7 +153,7 @@ class Matcher {
         return hit && k(pos, hit.caps);
       }
       case 'backref': {
-        const g = caps[n.n];
+        const g = caps[this.real(n.n)];
         if (!g) return this.js ? k(pos, caps) : null;
         const size = g[1] - g[0];
         const at = back ? pos - size : pos;
@@ -163,7 +166,7 @@ class Matcher {
         return k(back ? at : pos + size, caps);
       }
       case 'cond':
-        return this.m(caps[n.n] ? n.yes : n.no, pos, caps, back, k);
+        return this.m(caps[this.real(n.n)] ? n.yes : n.no, pos, caps, back, k);
       case 'quant':
         return this.quant(n, pos, caps, back, k);
       case 'call': // groups set during the call get their old text back
@@ -174,6 +177,7 @@ class Matcher {
         return k(pos, next);
       }
       case 'grapheme': {
+        if (back) throw new NotSimulated('The simulator does not know \\X in a lookbehind.');
         const size = this.graphemeAt(pos);
         return size ? k(pos + size, caps) : null;
       }
@@ -181,6 +185,9 @@ class Matcher {
         throw new NotSimulated('The simulator does not know control verbs.');
     }
   }
+
+  /** In the regex module groups with the same name are one group. */
+  real(n: number): number { return this.parsed.oneGroup?.get(n) ?? n; }
 
   /** A call to a group sets that group as well, as the text inside it may refer to it. */
   calledGroup(n: number): Node {
@@ -190,10 +197,17 @@ class Matcher {
 
   graphemeAt(pos: number): number {
     if (pos >= this.text.length) return 0;
+    if (this.rx) {
+      // The next place where a character of the whole text ends, even when this one began before `pos`.
+      const all = String.fromCodePoint(...this.text);
+      let at = 0;
+      for (const { segment } of new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(all)) if ((at += [...segment].length) > pos) return at - pos;
+    }
     const rest = String.fromCodePoint(...this.text.slice(pos, pos + 200));
     const [first] = new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(rest);
-    // PCRE2 ends the character after a pair of flag letters, whatever follows.
-    return /^\p{RI}{2}/u.test(rest) ? 2 : [...first!.segment].length;
+    // PCRE2 ends the character after one or two flag letters, whatever follows.
+    const letters = this.parsed.flavour === 'pcre2' ? /^\p{RI}{1,2}/u.exec(rest) : null;
+    return letters ? [...letters[0]].length : [...first!.segment].length;
   }
 
   once(n: Node, pos: number, caps: Caps, back: boolean): { pos: number; caps: Caps } | null {
@@ -206,7 +220,7 @@ class Matcher {
   }
 
   behind(n: Node, pos: number, caps: Caps): { pos: number; caps: Caps } | null {
-    if (this.js) return this.once(n, pos, caps, true);
+    if (this.js || this.rx) return this.once(n, pos, caps, true);
     const { min, max } = len(n);
     for (let s = pos - min; s >= 0 && s >= pos - max; s--) {
       const r = this.m(n, s, caps, false, (p, c) => (p === pos ? c : null));
@@ -235,7 +249,7 @@ class Matcher {
   quant(n: Extract<Node, { t: 'quant' }>, pos: number, caps: Caps, back: boolean, k: K): Caps | null {
     const { min, max, kind, body } = n;
     if (kind === 'possessive') {
-      const hit = this.once({ ...n, kind: 'greedy' }, pos, caps, back);
+      const hit = this.once({ ...n, kind: 'greedy', records: true } as Node, pos, caps, back);
       return hit && k(hit.pos, hit.caps);
     }
     const step = back ? -1 : 1;
@@ -267,8 +281,9 @@ class Matcher {
         c++;
       }
     }
+    const unset = this.java && !('records' in n) && emptyPassUnset(n, true); // a possessive repeat does record the pass
     const inside = captures(body);
-    const python = this.parsed.flavour === 'python';
+    const python = this.parsed.flavour === 'python' || this.rx;
     /**
      * `block` stops endless loops over empty matches. Python: where the last
      * optional pass started. PCRE2: where an unlimited loop just matched nothing.
@@ -285,7 +300,7 @@ class Matcher {
         }
         return this.m(body, p, start, back, (q, d) => {
           if (this.js && count >= min && q === p) return null;
-          if (this.java && q === p) return k(q, d); // leaves the loop, even when more passes are required
+          if (this.java && q === p) return k(q, unset && count >= min && body.t === 'group' ? d.map((x, g) => (g === body.n ? c[g]! : x)) : d); // leaves the loop, even when more passes are required
           return pass(count + 1, q, d, python ? (count >= min ? p : -1) : !this.js && max === Infinity && q === p ? p : -1);
         });
       };
@@ -314,6 +329,7 @@ class Matcher {
     while (pos <= n) {
       let hit = this.at(pos, retry);
       if (!hit && retry) {
+        if (this.rx && this.parsed.sticky) break; // here too
         retry = false;
         pos++;
         continue;
@@ -346,7 +362,12 @@ const utf8 = (cp: number): number[] => {
 /** All matches of a parsed pattern. Throws StepLimit when the work gets too large, or NotSimulated. */
 export const simulate = (parsed: Parsed, input: string, options: { limit?: number; firstOnly?: boolean } = {}): Match[] => {
   if (parsed.notes.some((n) => n.kind === 'cannot')) throw new NotSimulated('The simulator does not support this pattern.');
+  if (parsed.notes.some((n) => n.code === 'property-case')) throw new NotSimulated('What a property matches here depends on how the regex module joins the parts of the pattern.');
+  if (parsed.notes.some((n) => n.code === 'scoped-case')) throw new NotSimulated('The regex module can miss matches here, because only part of the pattern ignores case.');
+  if (parsed.notes.some((n) => n.code === 'opposite-items')) throw new NotSimulated('Versions of the regex module do not agree on a class with an item and its opposite.');
+  if (parsed.notes.some((n) => n.code === 'full-case')) throw new NotSimulated('The simulator compares one character with one, and this pattern uses full case folding.');
   if (some(parsed.node, (n) => n.t === 'keep') && some(parsed.node, (n) => n.t === 'call')) throw new NotSimulated('The simulator does not know \\K together with a call.');
+  if (parsed.flavour === 'java' && /[\ud800-\udbff]/.test(input) && halfBehind(parsed)) throw new NotSimulated('Java reads half of an emoji in this lookbehind. The simulator works in whole characters.');
   if (parsed.flavour === 'java' && /[\ud800-\udbff]/.test(input) && nullable(parsed.node)) throw new NotSimulated('This pattern can match nothing at all, and Java then looks in the middle of an emoji as well. The simulator works in whole characters.');
   const m = new Matcher(parsed, input, options.limit ?? 200_000);
 

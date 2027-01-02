@@ -1,4 +1,4 @@
-import { type Example, type Flavour, type Note, type Parsed, type Span, type Target, RegexSyntaxError, canRead } from './ast.ts';
+import { type Example, type Flavour, type Note, type Parsed, type Span, type Target, RegexSyntaxError } from './ast.ts';
 import { type Draft, flavourName, generate } from './generate.ts';
 import { parse } from './parse.ts';
 import { parseReplacement, writeReplacement } from './replacement.ts';
@@ -11,7 +11,6 @@ export { NotSimulated, RegexSyntaxError, StepLimit, flavourName, simulate };
 
 export type Options = {
   from: Flavour;
-  /** Any source flavour, or 'pyregex' (Python's third-party regex module), which can be written but not read. */
   to: Target;
   flags?: string;
   /** A replacement string in the source flavour, to convert along with the pattern. */
@@ -30,14 +29,14 @@ export type Conversion = {
   notes: Note[];
   /** groups[n] is the number of source group n in the converted pattern. */
   groups: number[];
-  /** An input on which the two patterns give different results, when one was found. Never set for Java and the regex module, which are not simulated. */
+  /** An input on which the two patterns give different results, when one was found. Not every pattern can be tried out, so null does not prove that there is none. */
   witness: Witness | null;
 };
 
 export type Witness = { input: string; source: Match[]; target: Match[] };
 
 const pythonCode = (pattern: string, flags: string, module: 're' | 'regex'): string => {
-  const names: Record<string, string> = { i: 'IGNORECASE', m: 'MULTILINE', s: 'DOTALL', a: 'ASCII' };
+  const names: Record<string, string> = { i: 'IGNORECASE', m: 'MULTILINE', s: 'DOTALL', a: 'ASCII', x: 'VERBOSE', f: 'FULLCASE', V: 'VERSION1', b: 'BESTMATCH', e: 'ENHANCEMATCH', p: 'POSIX', r: 'REVERSE', w: 'WORD' };
   const fl = [...flags].filter((f) => names[f]).map((f) => `${module}.${names[f]}`).join(' | ');
   // A raw string cannot hold a line break, so such a pattern goes into an ordinary string.
   const quote = /[\n\r]/.test(pattern) ? null : !pattern.includes('"') ? '"' : !pattern.includes("'") ? "'" : !pattern.includes('"""') && !pattern.endsWith('"') ? '"""' : null;
@@ -120,9 +119,9 @@ export const convert = (pattern: string, options: Options): Conversion => {
     code: blocked ? null : toCode(g.pattern, g.flags, to),
     replacement: blocked ? null : written,
     notes,
-    groups: g.groups,
+    groups: g.groups.slice(0, parsed.groupCount + 1),
     witness: null,
   };
-  if (examples && !blocked && canRead(to) && notes.some((n) => n.kind === 'differs')) result.witness = findWitness(parsed, parse(g.pattern, g.flags, to), g.groups);
+  if (examples && !blocked && notes.some((n) => n.kind === 'differs')) result.witness = findWitness(parsed, parse(g.pattern, g.flags, to), result.groups);
   return result;
 };

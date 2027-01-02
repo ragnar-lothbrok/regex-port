@@ -2,7 +2,7 @@
  * Reads java.util.regex patterns. The rules follow Java 21; where older versions
  * differ, a note says so. They were checked against the engine, see test/.
  */
-import { type Fold, type Node, type Prop, type SetItem, seq, some, walk } from './ast.ts';
+import { type Fold, type Node, type Prop, type SetItem, children, seq, some, walk } from './ast.ts';
 import { canBacktrack, captures, len } from './analyse.ts';
 import { type Range, closeOver, firstDifference, normalise, propRegex, variants } from './charset.ts';
 import { Parser, type State } from './parser.ts';
@@ -73,6 +73,7 @@ export class JavaParser extends Parser {
     const note = parsed.notes.find((n) => n.code === 'java-line-ends');
     if (note) [note.index, note.spans] = [this.lineEndsAt[0]!, this.lineEndsAt.map((at) => [at, this.ends.get(at) ?? at + 1])];
     for (const n of parsed.notes) if (n.index !== undefined) n.spans ??= [[n.index, this.ends.get(n.index) ?? Math.min(n.index + 1, this.src.length)]];
+    parsed.lastAstral = Math.max(-1, ...[...this.src.matchAll(/[\ud800-\udbff][\udc00-\udfff]/g)].map((m) => m.index));
     return parsed;
   }
 
@@ -121,13 +122,18 @@ export class JavaParser extends Parser {
   override sequence(): Node {
     const node = super.sequence();
     const items = node.t === 'seq' ? node.items : [node];
-    const plain = (n: Node | undefined) => n?.t === 'char' && n.i === 'java';
+    const plain = (n: Node | undefined) => n?.t === 'char' && n.i === 'java' && !this.finished.has(n);
+    // A flag setting such as (?d) between two letters keeps them apart as well.
+    const touching = (a: Node, b: Node) => !a.span || !b.span || !/\(\?[a-zA-Z-]*\)/.test(this.src.slice(a.span[1], b.span[0]).replace(/#.*/g, ''));
     items.forEach((n, k) => {
+      if (this.finished.has(n)) return; // from a (?:...) in this sequence, which Java keeps apart
       if (n.t === 'quant' && n.body.t === 'char') n.body = this.sharpS(n.body);
-      else if (!plain(items[k - 1]) && !plain(items[k + 1])) items[k] = this.sharpS(n);
+      else if (!(plain(items[k - 1]) && touching(items[k - 1]!, n)) && !(plain(items[k + 1]) && touching(n, items[k + 1]!))) items[k] = this.sharpS(n);
     });
+    items.forEach((n) => this.finished.add(n));
     return node.t === 'seq' ? node : items[0]!;
   }
+  finished = new WeakSet<Node>();
   sharpS(n: Node): Node { return n.t === 'char' && n.cp === 0xdf ? { ...n, i: null } : n; }
 
   override quantified(node: Node): Node {
@@ -142,10 +148,20 @@ export class JavaParser extends Parser {
     // Repeating something that matches no characters and sets no group changes nothing.
     if (len(node).max === 0 && captures(node).length === 0) return q.min === 0 ? { t: 'empty' } : node;
     // Each pass of a possessive loop runs on its own and Java never goes back into it. The same goes for \R in any loop.
-    if ((kind === 'possessive' && canBacktrack(node)) || node === this.lineBreak) node = { t: 'atomic', body: node };
+    if ((kind === 'possessive' && canBacktrack(node)) || this.isBreak(node)) node = { t: 'atomic', body: node };
+    // Nor into the \R of a group that it repeats in its quicker way, which it does when the group leaves nothing else to choose.
+    else if ((q.min !== 0 || q.max !== 1) && !this.chooses(node))
+      walk(node, (n) => {
+        if (!this.isBreak(n)) return;
+        const { items } = n as Extract<Node, { t: 'alt' }>;
+        Object.assign(n, { t: 'atomic', body: { t: 'alt', items: [...items] } });
+      });
     return { t: 'quant', ...q, kind, body: node };
   }
-  lineBreak: Node | null = null;
+  /** The two branches of each \R that was read. */
+  breaks = new WeakSet<Node[]>();
+  isBreak(n: Node): boolean { return n.t === 'alt' && this.breaks.has(n.items); }
+  chooses(n: Node): boolean { return !this.isBreak(n) && (n.t === 'alt' || n.t === 'cond' || (n.t === 'quant' && n.min !== n.max) || children(n).some((x) => this.chooses(x))); }
 
   // --- atoms ---
 
@@ -298,7 +314,11 @@ export class JavaParser extends Parser {
           return two(this.cannot('grapheme-boundary', '\\b{g} asks for the border between two user-visible characters. Only Java has it.', start));
         }
         return two(this.st.uc ? this.boundary(c === 'B') : { t: 'wordb', neg: c === 'B', mode: 'java' });
-      case 'R': return two((this.lineBreak = { t: 'alt', items: [seq([{ t: 'char', cp: 13, i: null }, { t: 'char', cp: 10, i: null }]), { t: 'set', neg: false, i: null, items: [range(10, 13), range(0x85), range(0x2028, 0x2029)] }] }));
+      case 'R': {
+        const items: Node[] = [seq([{ t: 'char', cp: 13, i: null }, { t: 'char', cp: 10, i: null }]), { t: 'set', neg: false, i: null, items: [range(10, 13), range(0x85), range(0x2028, 0x2029)] }];
+        this.breaks.add(items);
+        return two({ t: 'alt', items });
+      }
       case 'X': return two({ t: 'grapheme' });
       case 'k':
         if (this.src[this.pos + 2] !== '<') this.fail('\\k must be followed by a name in <>', start);

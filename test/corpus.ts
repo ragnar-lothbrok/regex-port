@@ -131,6 +131,13 @@ const js: Entry[] = [
   ['.', 'u', '😀', '\r', '\u2028'],
   ['[😀-😂]', 'u', '😁', 'a'],
   ['^\\s*$', 'm', 'a\n\nb', ' \u2028'],
+  // Another case of a letter can belong to another script.
+  ['\\p{sc=Greek}+', 'iu', 'aµ\u0345μx'],
+  ['\\P{sc=Greek}', 'iu', 'aµμx'],
+  ['\\P{sc=Greek}', 'iv', 'aµμx'],
+  ['[x\\p{sc=Greek}]', 'iu', 'aµμX'],
+  ['[^x\\p{sc=Greek}]', 'iu', 'aµμX'],
+  ['[\\p{Nd}]\\D\\u2028k+', 'v', '٣x\u2028k'],
 ];
 
 const python: Entry[] = [
@@ -353,6 +360,9 @@ const pcre2: Entry[] = [
   ['(?1)(a)(\\1b)(?2)', 'u', 'aaabab'],
   ['(?2)(a)(\\1b)', 'u', 'aab'],
   ['(?C1)a', 'u', 'a'],
+  ['[x\\p{Greek}]', 'iu', 'aµ\u0345μX'],
+  ['[x\\P{Greek}]', 'iu', 'aµμX'],
+  ['k(?R)?_+', 'u', 'kk____'],
 ];
 
 /** Mostly corners of java.util.regex: line ends, classes inside classes, case rules and property names. */
@@ -603,19 +613,100 @@ const java: Entry[] = [
   ['(?:a|ab)*+c', '', 'abc', 'aac'],
   ['(?:(a)|b)*', '', 'ab'],
   ['\\Ga?', '', 'aab'],
+  ['[x\\p{IsGreek}]', 'iu', 'aµ\u0345μX'],
+  ['[^x\\P{IsGreek}]', 'iu', 'aµμX'],
+  ['\\P{IsGreek}\\v?\\S', '', '- \u2028'],
+  ['()*a', '', 'a'],
+  ['(\\b)*a', '', 'a'],
+  ['()(\\1)*a', '', 'a'],
+  ['(a\\R)+\\n', '', 'a\r\n', 'a\n\n'],
+  ['(?:a\\R){1}\\n', '', 'a\r\n'],
+  ['(a\\R)?\\n', '', 'a\r\n'],
+  ['😀?(?<=x.)b', '', 'x\u{1D400}b', 'xab'],
+  ['(?<=x.)b|😀', '', 'x\u{1D400}b'],
+  ['ß(?:a)', 'iu', 'ẞa', 'ßa'],
+  ['ß(?m:\\t.)', 'iu', 'ẞ\t1'],
+  ['(?:aß)b', 'iu', 'AẞB'],
+  ['(?:ß)a', 'iu', 'ẞa'],
+  ['k(?d)ß', 'iu', 'KẞKß'],
+  ['k(?i)ß', 'iu', 'KẞKß'],
+  ['kß', 'iu', 'KẞKß'],
 ];
 
-const own: Record<Flavour, Entry[]> = { js, python, pcre2, java };
+/** Syntax of Python's regex module. */
+const pyregex: Entry[] = [
+  ['\\w+', '', 'é\u0301²_٣'],
+  ['(?<q>\')a(?P=q)|(?<q>")b(?P=q)', '', '\'a\' "b" \'a"'],
+  ['(?<d>\\d+)/(?<d>\\d+)', '', '1/2 33/4'],
+  ['ß', 'if', 'ss ẞ ß'],
+  ['strasse', 'iV', 'STRAßE strasse'],
+  ['[a-z--[aeiou]]+', 'V', 'rhythm and blues'],
+  ['(?V1)[[a-z]&&[^aeiou]||\\d]+', '', 'ab1c2e'],
+  ['[\\p{L}~~[a-m]]+', 'V', 'abcxyzé'],
+  ['[a-z--[aeiou]]', '', 'b] a]'],
+  ['(?|(?<a>x)|(?<a>y))(z)', '', 'xz yz'],
+  ['(?|(a)(b)|(c))(d)', '', 'abd cd'],
+  ['(?(DEFINE)(?<b>\\d+))(?&b)-(?&b)', '', '1-22'],
+  ['\\((?:[^()]++|(?R))*\\)', '', '(a(b)c) (d'],
+  ['(a)(?1)', '', 'aa a'],
+  ['k(?R)?_+', '', 'kk____ k'],
+  ['\\mcat\\M', '', 'cat cats tomcat'],
+  ['(?<=\\b\\w{2,4}-)\\d+', '', 'ab-12 a-3'],
+  ['(?<=a+)b', '', 'aab b'],
+  ['(?<=(?>a|b)x)c', '', 'axc bxc xc'],
+  ['a\\Kb', '', 'ab b'],
+  ['\\Ga', '', 'aaba'],
+  ['\\Ga?', '', 'aab'],
+  ['\\R\\h\\X', '', '\n e\u0301 \r\n x'],
+  ['.\\X', '', '👩\u200d👧a e\u0301'],
+  ['(a)|b\\1', '', 'a ba b'],
+  ['a{,3}b{,}', '', 'aaaabb'],
+  ['a b {2} # c', 'x', 'abb ab'],
+  ['a(?i)b', '', 'aB Ab'],
+  ['(?a)\\w+', '', 'aé b'],
+  ['[[:alpha:][:^digit:]]+', '', 'a1 é'],
+  ['[[:punct:]x]', '', '$x.a'],
+  ['\\p{Script=Cyrillic}+|\\p{Nd}', '', 'Жук 7'],
+  ['\\pL\\PL', '', 'a1 1a'],
+  ['(?(?=a)ab|c)', '', 'ab c b'],
+  ['(a\\1)|b', 'V', 'aa b'],
+  ['\\bcat\\b', 'w', 'cat'],
+  ['x(*SKIP)(*F)|\\w', '', 'xa'],
+  ['(?:\\d{1,2}+a)?+\\d', '', '12a3 4'],
+  ['[x\\p{Greek}]', 'i', 'aµ\u0345μX'],
+  ['[x\\P{Greek}]', 'i', 'aµ\u0345μX'],
+  ['\\p{Greek}', 'i', 'aµμX'],
+  ['x|\\p{Greek}', 'i', 'µ', 'μ'],
+  ['[_\\p{Lu}]', 'i', 'aĸµ_'],
+  ['[a-z--A-Z]', 'iV', 'aAiIİı'],
+  ['[a-z&&[^aeiou]]+', 'iV', 'Rhythm and İı'],
+  ['()??a(\\1,)?b', '', 'a,b'],
+  ['(?<=\\1(b))c', '', 'bbc', 'abc'],
+  ['(?<=(b)\\1)c', '', 'bbc', 'bc'],
+  ['(?<=(?>a|ab)\\1(b|c)x)y', '', 'abbxy', 'accxy'],
+  ['(?<=(?P=q)(?<q>b))c', '', 'abbc'],
+  ['(?<=\\1|(b))c', '', 'bc', 'c'],
+  ['(?<=(b{1,2}?\\t)\\1)\\s', '', 'bbbb\t\t '],
+  ['.?(-+)x+(1*)+(\\1{2}n)', '', '--x11----n'],
+  ['(.*)b+\\1?c', '', 'abbac'],
+  ['(a|ab).?\\1{1,2}c', '', 'cbababca'],
+  ['(?:sß|k)', 'iaf', 'sß', 'K'],
+  ['ß', 'iaV', 'ß ẞ ss'],
+  ['(?<=(?>\\B){2}|é\\p{L})-', '', 'éa-'],
+  ['(?i:x)|[^ab]', '', 'B', 'xX-'],
+  ['(?i:x)?[^éa-z].', '', 'ſ٣'],
+];
+
+const own: Record<Flavour, Entry[]> = { js, python, pcre2, java, pyregex };
 
 export type Case = { from: Flavour; pattern: string; flags: string; inputs: string[] };
 
 export const corpus: Case[] = [];
-for (const from of ['js', 'python', 'pcre2', 'java'] as const) {
+for (const from of ['js', 'python', 'pcre2', 'java', 'pyregex'] as const) {
   const add = ([pattern, flags, ...inputs]: Entry, extra = '') => corpus.push({ from, pattern, flags: flags + extra, inputs });
   for (const e of shared) {
     add(e);
-    if (from !== 'python') add(e, 'u');
-    else add(e, 'a');
+    add(e, from === 'python' || from === 'pyregex' ? 'a' : 'u');
   }
   for (const e of own[from]) add(e);
 }

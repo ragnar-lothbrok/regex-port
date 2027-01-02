@@ -13,6 +13,8 @@ export const parseReplacement = (src: string, flavour: Flavour, parsed: Parsed):
   };
   const total = parsed.groupCount;
   const group = (n: number, at: number) => {
+    const all = [...parsed.shared.values()].find((v) => v[0] === n && parsed.oneGroup?.has(v[1]!));
+    if (all) return void shared([...parsed.shared].find(([, v]) => v === all)![0], at);
     if (n > total) throw new RegexSyntaxError(`The replacement refers to group ${n}, which does not exist`, at);
     out.push({ t: 'group', n });
   };
@@ -65,7 +67,7 @@ export const parseReplacement = (src: string, flavour: Flavour, parsed: Parsed):
         text('$');
         i++;
       }
-    } else if (flavour === 'python') {
+    } else if (flavour === 'python' || flavour === 'pyregex') {
       if ((m = take(/^[^\\]+/))) text(m[0]);
       else if ((m = take(/^\\g<([^>]*)>/))) {
         if (/^\d+$/.test(m[1]!)) group(Number(m[1]), at);

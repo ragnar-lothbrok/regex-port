@@ -1,23 +1,21 @@
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { canRead } from './ast.ts';
 import { checkBacktracking } from './backtracking.ts';
-import { type Conversion, type Flavour, type Match, type Target, RegexSyntaxError, convert, flavourName, parse, simulate, toCode, underline } from './index.ts';
+import { type Conversion, type Flavour, type Match, NotSimulated, type Target, RegexSyntaxError, StepLimit, convert, flavourName, parse, simulate, toCode, underline } from './index.ts';
 import type { BacktrackingReport } from './backtracking.ts';
 
-const HELP = `Convert a regex between JavaScript, Python re, PCRE2 and Java, or to Python's regex module, and show what changes.
+const HELP = `Convert a regex between JavaScript, Python re, Python's regex module, PCRE2 and Java, and show what changes.
 
 Usage: regex-port --from <flavour> --to <flavour> [options] <pattern>
        regex-port --from <flavour> --to <flavour> --batch <file>
 
-  -f, --from     js, python, pcre2 or java
-  -t, --to       js, python, pcre2, java or pyregex (Python's third-party regex
-                 module, which can be written but not read)
+  -f, --from     js, python, pcre2, java or pyregex (Python's third-party
+                 regex module)
+  -t, --to       the same names
   -F, --flags    flags of the source pattern, for example im
                  (/pattern/flags also works for js and pcre2; pcre2 uses PHP's letters)
   -r, --replace  a replacement string to convert as well
-  -x, --text     sample text; prints the matches before and after (simulated;
-                 pyregex matches are not simulated)
+  -x, --text     sample text; prints the matches before and after (simulated)
   -b, --batch    convert every pattern in a file and print one row for each:
                  a text file with one pattern on each line, or a .json file
                  holding a list of patterns or of {"pattern", "flags",
@@ -33,15 +31,12 @@ Exit codes: 0 converted, 1 converted but behaves differently somewhere,
 With --batch the exit code is the highest one any pattern would give.
 `;
 
-const ALIASES: Record<string, Flavour> = { js: 'js', javascript: 'js', ecmascript: 'js', py: 'python', python: 'python', pcre: 'pcre2', pcre2: 'pcre2', php: 'pcre2', java: 'java' };
+const ALIASES: Record<string, Flavour> = { js: 'js', javascript: 'js', ecmascript: 'js', py: 'python', python: 'python', pcre: 'pcre2', pcre2: 'pcre2', php: 'pcre2', java: 'java', pyregex: 'pyregex', regex: 'pyregex', 'python-regex': 'pyregex' };
 
 const fail = (message: string): never => {
   process.stderr.write(`regex-port: ${message}\n`);
   process.exit(3);
 };
-
-/** Names that work with --to only. */
-const WRITE_ONLY: Record<string, Target> = { pyregex: 'pyregex', regex: 'pyregex', 'python-regex': 'pyregex' };
 
 /** Split /pattern/flags, which is accepted for JavaScript and PCRE2 when no flags were given. */
 const undelimit = (pattern: string, from: Flavour, flags: string | undefined): { pattern: string; flags: string } => {
@@ -123,6 +118,16 @@ const batch = async (file: string, from: Flavour, to: Target, flagsOption: strin
   return code;
 };
 
+/** The matches, or null when the simulator does not know something the pattern uses, or would take too long. */
+const tried = (pattern: string, flags: string, flavour: Flavour, text: string): Match[] | null => {
+  try {
+    return simulate(parse(pattern, flags, flavour), text);
+  } catch (e) {
+    if (e instanceof NotSimulated || e instanceof StepLimit) return null;
+    throw e;
+  }
+};
+
 const main = async (): Promise<number> => {
   const { values: v, positionals } = parseArgs({
     allowPositionals: true,
@@ -136,11 +141,9 @@ const main = async (): Promise<number> => {
     process.stdout.write(HELP);
     return 0;
   }
-  const flavour = (name: string | undefined, opt: string): Flavour => ALIASES[name?.toLowerCase() ?? ''] ?? fail(`--${opt} must be js, python${opt === 'to' ? ', pcre2, java or pyregex' : ', pcre2 or java'}`);
-  const unread = WRITE_ONLY[v.from?.toLowerCase() ?? ''];
-  if (unread) fail('Patterns for the regex module cannot be read yet; pyregex works only with --to. If the pattern has no regex-only syntax, use --from python');
+  const flavour = (name: string | undefined, opt: string): Flavour => ALIASES[name?.toLowerCase() ?? ''] ?? fail(`--${opt} must be js, python, pcre2, java or pyregex`);
   const from = flavour(v.from, 'from');
-  const to: Target = WRITE_ONLY[v.to?.toLowerCase() ?? ''] ?? flavour(v.to, 'to');
+  const to: Target = flavour(v.to, 'to');
   if (v.batch !== undefined) {
     if (positionals.length) fail('--batch reads its patterns from the file, so do not give a pattern as well');
     if (v.text !== undefined || v.replace !== undefined) fail('--text and --replace work on one pattern and cannot be used with --batch (a .json batch file can give a replacement for each pattern)');
@@ -151,8 +154,8 @@ const main = async (): Promise<number> => {
 
   const r = convert(pattern, { from, to, flags, ...(v.replace === undefined ? {} : { replacement: v.replace }) });
   const backtracking = v['no-check'] ? null : await checkBacktracking(pattern, flags, from);
-  let matches: { source: Match[]; target: Match[] | null } | null = null;
-  if (v.text !== undefined && r.pattern !== null) matches = { source: simulate(parse(pattern, flags, from), v.text), target: !canRead(to) ? null : simulate(parse(r.pattern, r.flags, to), v.text) };
+  let matches: { source: Match[] | null; target: Match[] | null } | null = null;
+  if (v.text !== undefined && r.pattern !== null) matches = { source: tried(pattern, flags, from, v.text), target: tried(r.pattern, r.flags, to, v.text) };
   const code = r.pattern === null ? 2 : r.notes.some((n) => n.kind === 'differs') ? 1 : 0;
 
   if (v.json) {
@@ -176,7 +179,8 @@ const main = async (): Promise<number> => {
     say(`\nWARNING  This pattern can be very slow on some inputs (${backtracking.growth}${backtracking.degree ? `, degree ${backtracking.degree}` : ''} backtracking), for example ${backtracking.attack}`);
   if (matches) {
     const list = (ms: Match[]) => ms.map((m) => JSON.stringify(v.text!.slice(m[0]![0], m[0]![1])) + `@${m[0]![0]}`).join(' ') || '(none)';
-    say(`\n${flavourName(from)} matches (simulated): ${list(matches.source)}\n${matches.target ? `${flavourName(to)} matches (simulated): ${list(matches.target)}` : `${flavourName(to)} matches are not simulated. Run the converted pattern in Python to compare.`}`);
+    const line = (f: Flavour, ms: Match[] | null) => (ms ? `${flavourName(f)} matches (simulated): ${list(ms)}` : `${flavourName(f)} matches: not known. The simulator cannot run this pattern on this text, so use the real engine.`);
+    say(`\n${line(from, matches.source)}\n${line(to, matches.target)}`);
   }
   return code;
 };

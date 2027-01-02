@@ -1,11 +1,11 @@
-import { type EscKind, type EscMode, type Flavour, type Fold, type Node, type Note, type Parsed, type Prop, RegexSyntaxError, type SetItem, type Unit, seq, some, walk } from './ast.ts';
+import { type EscKind, type EscMode, type Flavour, type Fold, type Node, type Parsed, type ParserNote, type Prop, RegexSyntaxError, type SetItem, type Unit, seq, some, walk } from './ast.ts';
 import { callsItself, canBacktrack, groupBodies, len, pcreLookbehindError } from './analyse.ts';
-import { MAX_CP, type Range, closeOver, complement, escContents, normalise, variants } from './charset.ts';
+import { MAX_CP, type Range, closeOver, complement, escContents, normalise, otherCases, variants } from './charset.ts';
 import { parseJsProp, parsePcreProp } from './props.ts';
 
 export type State = { i: boolean; m: boolean; s: boolean; x: boolean; xx: boolean; n: boolean; U: boolean; a: boolean; J: boolean; u: boolean; uc: boolean; d: boolean };
 
-const ALLOWED: Record<Flavour, string> = { js: 'dgimsuvy', python: 'imsxau', pcre2: 'imsxnuADUJ', java: 'imsuUxd' };
+const ALLOWED: Record<Flavour, string> = { js: 'dgimsuvy', python: 'imsxau', pcre2: 'imsxnuADUJ', java: 'imsuUxd', pyregex: 'imsxaufVbeprwL' };
 
 export const FLAG_HELP: Record<Flavour, Record<string, string>> = {
   js: { d: 'hasIndices', g: 'global', i: 'ignoreCase', m: 'multiline', s: 'dotAll', u: 'unicode', v: 'unicodeSets', y: 'sticky' },
@@ -17,6 +17,10 @@ export const FLAG_HELP: Record<Flavour, Record<string, string>> = {
   java: {
     i: 'Pattern.CASE_INSENSITIVE', m: 'Pattern.MULTILINE', s: 'Pattern.DOTALL', u: 'Pattern.UNICODE_CASE', U: 'Pattern.UNICODE_CHARACTER_CLASS',
     x: 'Pattern.COMMENTS', d: 'Pattern.UNIX_LINES',
+  },
+  pyregex: {
+    i: 'regex.IGNORECASE', m: 'regex.MULTILINE', s: 'regex.DOTALL', x: 'regex.VERBOSE', a: 'regex.ASCII', u: 'regex.UNICODE (the default)', f: 'regex.FULLCASE', V: 'regex.VERSION1',
+    b: 'regex.BESTMATCH', e: 'regex.ENHANCEMATCH', p: 'regex.POSIX', r: 'regex.REVERSE', w: 'regex.WORD', L: 'regex.LOCALE',
   },
 };
 
@@ -48,7 +52,7 @@ export class Parser {
   shared = new Map<string, number[]>();
   /** Names that were looked up, to catch one that is given to another group afterwards. */
   usedNames = new Map<string, number>();
-  notes: Note[] = [];
+  notes: ParserNote[] = [];
   open: number[] = [];
   closed = new Set<number>();
   pendingNames: { name: string; index: number; node: Extract<Node, { t: 'cond' | 'call' }> }[] = [];
@@ -202,7 +206,7 @@ export class Parser {
     }
     node = this.liftG(node);
     this.checkLookbehinds(node);
-    if (some(node, (x) => x.t === 'call') && callsItself(node)) this.cannot('recursion-loop', 'A group calls itself before it has matched anything, so the pattern can go round for ever. PCRE2 stops with an error when that happens.', 0);
+    if (some(node, (x) => x.t === 'call') && callsItself(node)) this.cannot('recursion-loop', 'A group calls itself before it has matched anything, so the pattern can go round for ever. Engines stop with an error when that happens.', 0);
     if (this.droppedLayout)
       this.notes.unshift({ kind: 'safe', code: 'verbose', message: 'Comments and layout whitespace were removed. The converted pattern is written in the compact form.' });
     for (const n of this.notes) if (n.index !== undefined) n.spans = [[n.index, this.ends.get(n.index) ?? Math.min(n.index + 1, this.src.length)]];
@@ -907,7 +911,16 @@ export class Parser {
     if (it.t === 'ranges' && it.neg) return this.set(it.ranges.map(([lo, hi]) => range(lo, hi)), true);
     return this.jsV && this.st.i && it.t === 'prop' && it.neg ? this.set([{ ...it, neg: false }], true) : this.set([it]);
   }
-  set(items: SetItem[], neg = false): Node { return { t: 'set', neg, items, i: this.fold }; }
+  set(items: SetItem[], neg = false): Node {
+    const all = [...items];
+    // When JavaScript ignores case, a property matches every other case of its characters as well. Elsewhere it does not.
+    if (this.js && this.fold)
+      for (const it of items) {
+        const extra = it.t === 'prop' ? otherCases(it.prop, it.neg, this.fold) : [];
+        if (extra.length && !all.some((x) => x.t === 'ranges' && x.ranges === extra)) all.push({ t: 'ranges', ranges: extra, neg: false });
+      }
+    return { t: 'set', neg, items: all, i: this.fold };
+  }
 
   escape(): { node: Node; repeatable: boolean } | null {
     const start = this.pos;

@@ -35,7 +35,7 @@ const WORD: Range[] = [[0x30, 0x39], [0x41, 0x5a], [0x5f, 0x5f], [0x61, 0x7a]];
 const SPACE_COMMON: Range[] = [[0x1680, 0x1680], [0x2000, 0x200a], [0x2028, 0x2029], [0x202f, 0x202f], [0x205f, 0x205f], [0x3000, 0x3000]];
 
 /**
- * What a shorthand matches, as ranges plus general categories. The lists were
+ * What a shorthand matches, as ranges plus general categories (and, for the regex module, the property Alphabetic). The lists were
  * checked against every code point in Node, Python and PCRE2 (see test/engines).
  */
 export const escContents = (k: EscKind, mode: EscMode): { ranges: Range[]; gcs: string[] } => {
@@ -46,11 +46,13 @@ export const escContents = (k: EscKind, mode: EscMode): { ranges: Range[]; gcs: 
       if (mode === 'ascii') return { ranges: WORD, gcs: [] };
       if (mode === 'jsiu') return { ranges: [...WORD, [0x17f, 0x17f], [0x212a, 0x212a]], gcs: [] };
       if (mode === 'pcre') return { ranges: [], gcs: ['L', 'N', 'Mn', 'Pc'] };
+      if (mode === 'pyregex') return { ranges: [[0x200c, 0x200d]], gcs: ['Alphabetic', 'M', 'Nd', 'Pc'] };
       return { ranges: [[0x5f, 0x5f]], gcs: ['L', 'N'] };
     case 's':
       if (mode === 'ascii') return { ranges: [[9, 13], [0x20, 0x20]], gcs: [] };
       if (mode === 'js') return { ranges: [[9, 13], [0x20, 0x20], [0xa0, 0xa0], ...SPACE_COMMON, [0xfeff, 0xfeff]], gcs: [] };
       if (mode === 'py') return { ranges: [[9, 13], [0x1c, 0x20], [0x85, 0x85], [0xa0, 0xa0], ...SPACE_COMMON], gcs: [] };
+      if (mode === 'pyregex') return { ranges: [[9, 13], [0x20, 0x20], [0x85, 0x85], [0xa0, 0xa0], ...SPACE_COMMON], gcs: [] };
       return { ranges: [[9, 13], [0x20, 0x20], [0x85, 0x85], [0xa0, 0xa0], [0x180e, 0x180e], ...SPACE_COMMON], gcs: [] };
     case 'h':
       return { ranges: [[9, 9], [0x20, 0x20], [0xa0, 0xa0], [0x1680, 0x1680], [0x180e, 0x180e], [0x2000, 0x200a], [0x202f, 0x202f], [0x205f, 0x205f], [0x3000, 0x3000]], gcs: [] };
@@ -121,7 +123,10 @@ const groupBy = (cps: Iterable<number>, key: (cp: number) => number): Map<number
   return out;
 };
 
-const casedCodePoints = (): number[] => {
+let cased: number[] | null = null;
+/** Every character that has more than one case. */
+export const casedCodePoints = (): number[] => (cased ??= findCased());
+const findCased = (): number[] => {
   const re = /^[\p{Changes_When_Casemapped}\p{Changes_When_Casefolded}]$/u;
   const out: number[] = [];
   for (let cp = 0; cp < 0x1f000; cp++) if ((cp < 0xd800 || cp > 0xdfff) && re.test(str(cp))) out.push(cp);
@@ -215,6 +220,20 @@ export const closeOver = (ranges: Range[], fold: Fold): Range[] => {
   for (const cp of [0x49, 0x69, 0x4b, 0x6b, 0x53, 0x73, 0x130, 0x131, 0x17f, 0x212a])
     if (inRanges(base, cp)) for (const v of variants(cp, fold)) extra.push([v, v]);
   return normalise([...base, ...extra]);
+};
+
+const caseExtra = new Map<string, Range[]>();
+/** Characters that do not have the property (or do, for a negated one) while another case of them does: the micro sign for \p{Greek}. */
+export const otherCases = (prop: Prop, neg: boolean, fold: Fold): Range[] => {
+  const key = `${fold} ${neg} ${prop.kind} ${prop.value}`;
+  let out = caseExtra.get(key);
+  if (!out) {
+    const re = propRegex(prop);
+    const has = (c: number) => re!.test(str(c)) !== neg;
+    out = re ? normalise(casedCodePoints().filter((c) => !has(c) && variants(c, fold).some(has)).map((c): Range => [c, c])) : [];
+    caseExtra.set(key, out);
+  }
+  return out;
 };
 
 /** The first code point that is in exactly one of the two sets. */

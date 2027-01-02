@@ -13,7 +13,7 @@ export const random = (seed: number): (() => number) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-const POOL = [...'ab1_- .,xXkK\n\r\té٣ßſ\u212Aİı😀\u{1D400}\u0301\u2028\u00a0\ufeff\u0085\u001c'].map((c) => c.codePointAt(0)!);
+const POOL = [...'ab1_- .,xXkK\n\r\té٣ßſ\u212Aİıµμ😀\u{1D400}\u0301\u2028\u00a0\ufeff\u0085\u001c'].map((c) => c.codePointAt(0)!);
 
 /** A string that is likely to match, or nearly match, the pattern. */
 export const sample = (root: Node, rnd: () => number): string => {
@@ -92,7 +92,7 @@ export const align = (matches: Match[], groups: number[]): Match[] => matches.ma
 
 export const findWitness = (source: Parsed, target: Parsed, groups: number[]): { input: string; source: Match[]; target: Match[] } | null => {
   // The simulator does not know what Java leaves in such a group.
-  if ([source, target].some((p) => p.flavour === 'java' && staleGroups(p.node).length > 0)) return null;
+  if ([source, target].some((p) => p.flavour === 'java' && staleGroups(p.node, true).length > 0)) return null;
   const rnd = random(7);
   let best: { input: string; source: Match[]; target: Match[] } | null = null;
   const started = Date.now();

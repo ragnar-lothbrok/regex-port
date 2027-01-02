@@ -3,19 +3,16 @@
  * matches, not how it was written, so `$` in JavaScript and `$` in Python
  * become different nodes.
  */
-export type Flavour = 'js' | 'python' | 'pcre2' | 'java';
+export type Flavour = 'js' | 'python' | 'pcre2' | 'java' | 'pyregex';
 
-/** What a pattern can be converted to. Python's third-party regex module ("pyregex") is written but not read. */
-export type Target = Flavour | 'pyregex';
-
-/** The flavours that can be parsed and simulated. */
-export const canRead = (t: Target): t is Flavour => t !== 'pyregex';
+/** What a pattern can be converted to. "pyregex" is Python's third-party regex module. */
+export type Target = Flavour;
 
 /** Which characters count as "the same letter" when ignoring case. */
 export type Fold = 'ascii' | 'js' | 'uni' | 'py' | 'pylow' | 'pyregex' | 'java'; // pylow: Python backreferences, java: with UNICODE_CASE
 
 /** Which characters a shorthand such as \w stands for. */
-export type EscMode = 'ascii' | 'js' | 'jsiu' | 'uni' | 'py' | 'pcre' | 'java'; // java: only for \b, where accent marks count as well
+export type EscMode = 'ascii' | 'js' | 'jsiu' | 'uni' | 'py' | 'pcre' | 'pyregex' | 'java'; // java: only for \b, where accent marks count as well
 export type EscKind = 'd' | 'w' | 's' | 'h' | 'v';
 
 export type Prop = {
@@ -99,6 +96,11 @@ export type Note = {
   example?: Example;
 };
 
+/** A small pattern in the source flavour that shows a difference on `input`. */
+export type ExampleRequest = { pattern: string; flags: string; input: string };
+/** A note whose example still has to be converted. */
+export type ParserNote = Omit<Note, 'example'> & { ask?: ExampleRequest };
+
 /** What one step of the engine's text cursor is. */
 export type Unit = 'codepoint' | 'utf16' | 'byte';
 
@@ -107,12 +109,16 @@ export type Parsed = {
   node: Node;
   groupCount: number;
   names: Map<string, number>;
+  /** The regex module: groups with the same name are one group. Each further one has a number of its own here, above groupCount, and this gives its real number. */
+  oneGroup?: Map<number, number>;
+  /** Java: where the last character outside the BMP stands in the pattern, or -1. Java reads only the lookbehinds before it in whole characters. */
+  lastAstral?: number;
   /** Names that several groups share, with all their numbers. `names` has the first. */
   shared: Map<string, number[]>;
   unit: Unit;
   /** Matches must start exactly where the search starts. */
   sticky: boolean;
-  notes: Note[];
+  notes: ParserNote[];
 };
 
 export class RegexSyntaxError extends Error {

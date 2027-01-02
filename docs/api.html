@@ -62,8 +62,8 @@ r.witness.input;    // 'b'</code></pre>
   <table>
     <thead><tr><th>Field</th><th>Type</th><th>Meaning</th></tr></thead>
     <tbody>
-      <tr><td><code>from</code></td><td><code>'js' | 'python' | 'pcre2' | 'java'</code></td><td>Source flavour. Required.</td></tr>
-      <tr><td><code>to</code></td><td>same, or <code>'pyregex'</code></td><td>Target flavour. Required. Python's third-party <code>regex</code> module can be written but not read, so it is not accepted as <code>from</code>.</td></tr>
+      <tr><td><code>from</code></td><td><code>'js' | 'python' | 'pyregex' | 'pcre2' | 'java'</code></td><td>Source flavour. Required.</td></tr>
+      <tr><td><code>to</code></td><td>same</td><td>Target flavour. Required.</td></tr>
       <tr><td><code>flags</code></td><td>string</td><td>Flags of the source pattern. Default: none.</td></tr>
       <tr><td><code>replacement</code></td><td>string</td><td>A replacement string in the source flavour, to convert as well.</td></tr>
       <tr><td><code>examples</code></td><td>boolean</td><td>Attach small examples to notes and search for a witness. Default true. Turn it off when you only need the pattern.</td></tr>
@@ -82,11 +82,11 @@ r.witness.input;    // 'b'</code></pre>
       <tr><td><code>replacement</code></td><td>string or null</td><td>The converted replacement string.</td></tr>
       <tr><td><code>notes</code></td><td><code>Note[]</code></td><td>One entry per change, ordered <code>cannot</code>, <code>differs</code>, <code>safe</code>.</td></tr>
       <tr><td><code>groups</code></td><td><code>number[]</code></td><td><code>groups[n]</code> is the number of source group <code>n</code> in the converted pattern.</td></tr>
-      <tr><td><code>witness</code></td><td>object or null</td><td><code>{ input, source, target }</code>: an input on which the two patterns give different results, when one was found. Always null for <code>pyregex</code>, which is not simulated.</td></tr>
+      <tr><td><code>witness</code></td><td>object or null</td><td><code>{ input, source, target }</code>: an input on which the two patterns give different results, when one was found. Null as well when the simulator does not cover the pattern.</td></tr>
     </tbody>
   </table>
   </div>
-  <p>The shapes of a note, an example and a match are the same as in the <a href="cli.html">JSON output</a> of the command line tool. The types are exported as <code>Options</code>, <code>Conversion</code>, <code>Witness</code>, <code>Note</code>, <code>Example</code>, <code>Match</code>, <code>Span</code>, <code>Flavour</code>, <code>Target</code> and <code>Parsed</code>. A <code>Target</code> is a <code>Flavour</code>, <code>'java'</code> or <code>'pyregex'</code>.</p>
+  <p>The shapes of a note, an example and a match are the same as in the <a href="cli.html">JSON output</a> of the command line tool. The types are exported as <code>Options</code>, <code>Conversion</code>, <code>Witness</code>, <code>Note</code>, <code>Example</code>, <code>Match</code>, <code>Span</code>, <code>Flavour</code>, <code>Target</code> and <code>Parsed</code>. <code>Target</code> and <code>Flavour</code> are the same five names.</p>
   <p>Each note can carry <code>spans</code>: the parts of the source pattern it is about, as <code>[start, end]</code> pairs that work with <code>pattern.slice(start, end)</code>. A note about the pattern as a whole has none.</p>
 
   <h2>checkBacktracking(pattern, flags, from, timeout)</h2>

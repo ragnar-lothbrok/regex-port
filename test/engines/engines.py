@@ -32,23 +32,24 @@ def run_python(job):
     signal.signal(signal.SIGALRM, on_alarm)
     signal.setitimer(signal.ITIMER_REAL, 2)
     try:
-        return python_matches(job)
+        try:
+            return python_matches(job)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
     except (TimeoutError, MemoryError) as e:
-        return {"error": str(e)}
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
+        return {"error": str(e) or "out of memory"}
 
 
 def python_matches(job):
     mod = regex if job["engine"] == "pyregex" else re
     flags = 0
     for f in job["flags"]:
-        flags |= getattr(mod, f.upper())
+        flags |= mod.VERSION1 if f == "V" else getattr(mod, f.upper())
     try:
         rx = mod.compile(job["pattern"], flags)
     except (mod.error, ValueError, OverflowError, RecursionError, Warning) as e:
         return {"error": str(e)}
-    except AttributeError as e:  # a mistake inside the regex module, which shows up as a pattern that does not compile
+    except (AttributeError, TypeError, KeyError, IndexError) as e:  # a mistake inside the regex module, which shows up as a pattern that does not compile
         return {"error": f"internal error: {e}"}
     if "replacement" in job:
         try:
@@ -56,7 +57,9 @@ def python_matches(job):
         except (mod.error, IndexError) as e:
             return {"error": str(e)}
     out = []
-    for m in rx.finditer(job["input"]):
+    # The timer cannot stop the regex module in the middle of a match, but the module has a limit of its own.
+    limit = {"timeout": 2} if mod is regex else {}
+    for m in rx.finditer(job["input"], **limit):
         out.append([None if m.start(g) < 0 else [m.start(g), m.end(g)] for g in range(rx.groups + 1)])
     return {"matches": out}
 

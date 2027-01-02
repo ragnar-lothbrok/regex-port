@@ -12,16 +12,15 @@ There is a [dark version](docs/screenshots/desktop-dark.png) too, and it [works 
 
 ## Features
 
-- Converts in all six directions between JavaScript, Python `re` and PCRE2, flags included.
-- Converts from any of the four to Python's third-party `regex` module. That one can be written but not read.
+- Converts in all twenty directions between JavaScript, Python `re`, Python's third-party `regex` module, PCRE2 and Java, flags included.
 - Says what it changed, in three kinds of note: rewritten safely, behaves differently, cannot be converted.
 - Refuses instead of guessing. It does not return a pattern that compiles but means something else.
 - Shows a small example for each difference and, when a search finds one, an input on which your own pattern differs.
 - Marks the part of your pattern that each note is about.
 - Converts a whole file of patterns in one run, with one row for each and one exit code for the lot.
-- Converts the set operations of JavaScript's `v` flag, such as `[\p{L}--[a-z]]`, for engines that have none.
+- Converts the set operations of JavaScript's `v` flag, and of version 1 of the `regex` module, such as `[\p{L}--[a-z]]`, for engines that have none.
 - Writes `\p{...}` out for Python's `re`, which has no such thing. `\p{L}` becomes a short form of `\w`.
-- Handles names that several groups share, as JavaScript and PCRE2 allow. Where the target does not, the later ones are renamed and a note says so.
+- Handles names that several groups share, as JavaScript, PCRE2 and the `regex` module allow. Where the target does not, the later ones are renamed and a note says so.
 - Converts PCRE2 patterns built from named parts, with `(?(DEFINE)...)` and `(?&name)`, for engines that cannot call a group. Recursion, `\K` and branch reset go to Python's `regex` module as they are.
 - Converts replacement strings such as `$1` and `\g<name>` along with the pattern.
 - Matches sample text before and after, side by side.
@@ -50,7 +49,7 @@ None of these give an error. regex-port parses the pattern by the rules of the s
 ## Requirements
 
 - To use the command line tool or the library: Node 22 or newer. Nothing else.
-- To run the tests: Node 24, `python3` (3.11 or newer) and the PCRE2 library (10.43 or newer). A JDK (11 or newer) is optional: with one, conversions to and from Java are checked on the real engine as well; without one, those checks are skipped and the run says so. The same goes for the `regex` module (`pip install regex`) and conversions to `pyregex`. See [How it is tested](#how-it-is-tested).
+- To run the tests: Node 24, `python3` (3.11 or newer) and the PCRE2 library (10.43 or newer). A JDK (11 or newer) is optional: with one, conversions to and from Java are checked on the real engine as well; without one, those checks are skipped and the run says so. The same goes for the `regex` module (`pip install regex`) and conversions to and from `pyregex`. See [How it is tested](#how-it-is-tested).
 
 ## How to use it
 
@@ -228,18 +227,18 @@ See [Library](#library) for the fields and the other functions.
 
 | Option | Meaning |
 | --- | --- |
-| `-f`, `--from` | Source flavour: `js`, `python`, `pcre2` or `java` |
-| `-t`, `--to` | Target flavour: the same names, or `pyregex` |
+| `-f`, `--from` | Source flavour: `js`, `python`, `pyregex`, `pcre2` or `java` |
+| `-t`, `--to` | Target flavour: the same names |
 | `-F`, `--flags` | Flags of the source pattern, for example `im` |
 | `-r`, `--replace` | A replacement string to convert as well |
-| `-x`, `--text` | Sample text. Prints the matches before and after, from the simulator. Matches of `pyregex` are not simulated |
+| `-x`, `--text` | Sample text. Prints the matches before and after, from the simulator. |
 | `-b`, `--batch` | Convert every pattern in a file and print one row for each. See [Many patterns at once](#many-patterns-at-once) |
 | `--json` | Print the whole result as JSON |
 | `--no-check` | Skip the backtracking check |
 | `-h`, `--help` | Show the help |
 
 - Other names for the flavours: `javascript` and `ecmascript` for `js`, `py` for `python`, `pcre` and `php` for `pcre2`.
-- `pyregex` works with `--to` only, because the tool cannot read those patterns. `regex` and `python-regex` are other names for `pyregex`.
+- `regex` and `python-regex` are other names for `pyregex`.
 - For JavaScript and PCRE2 you can write `/pattern/flags` instead of using `--flags`. If you pass `--flags`, the slashes are read as part of the pattern.
 - Flags are the letters each language uses. PCRE2 flags follow PHP's modifiers: `u` means UTF plus Unicode properties, `D` is dollar-end-only, `A` is anchored and `U` is ungreedy. Java flags are the letters of its inline flags, `imsuxdU`: `u` is `UNICODE_CASE`, `U` is `UNICODE_CHARACTER_CLASS` and `d` is `UNIX_LINES`.
 - Give a Java pattern as the regex itself, `\d+`, not as it stands in a Java string, `"\\d+"`.
@@ -325,7 +324,7 @@ r.notes[0].spans; // [ [ 4, 6 ] ]: the note is about pattern.slice(4, 6), which 
 r.witness.input; // 'b'
 ```
 
-`from` and `to` are `'js'`, `'python'`, `'pcre2'` or `'java'`. `to` can also be `'pyregex'`.
+`from` and `to` are `'js'`, `'python'`, `'pyregex'`, `'pcre2'` or `'java'`.
 
 `r.pattern` is `null` when the pattern cannot be converted. An invalid pattern throws `RegexSyntaxError`.
 
@@ -351,7 +350,7 @@ If you add the repository as a dependency (`npm install github:ragnar-lothbrok/r
 | `.` | JavaScript also stops at `\r`, U+2028 and U+2029 | Character class |
 | Calls to a group | `(?1)`, `(?&name)` and `(?(DEFINE)...)` exist in PCRE2 and the `regex` module | The text of the group is repeated where it is called, as long as the group does not call itself |
 | `\p{...}` | Python's `re` has none | The characters are written out, with a note when the list is long. `pyregex` keeps the property |
-| Group names | JavaScript and PCRE2 (`J`) let several groups share a name | Kept where the target allows it, renamed with a note elsewhere |
+| Group names | JavaScript, PCRE2 (`J`) and the `regex` module let several groups share a name | Kept where the target allows it, renamed with a note elsewhere |
 | `v` flag classes | `[A--B]`, `[A&&B]`, nested classes and `\q{...}` exist only in JavaScript | Worked out to a plain class, or written as `(?!B)A` and `(?=A)B`. With `i`, a note where Chrome and Node leave out the other case |
 | Dotall | `s`, `[^]`, `\N`, `(?s:.)` | Flag or character class |
 | `\d` `\w` `\b` | ASCII in JavaScript, Unicode in Python, depends on the flags in PCRE2. PCRE2's `\w` also includes combining marks | `re.ASCII`, `(*UTF)`, `\p{...}` or explicit classes |
@@ -473,15 +472,50 @@ It looks like `re`, but some things mean something else:
 | `a{e}` | Allows one typing error | Escapes the braces when the source means plain text |
 | Lookbehind | Any length, matched from right to left as in JavaScript | Kept as it is |
 
-Four things cannot be made the same and get a "behaves differently" note: a group inside a loop that is used by a backreference, when the loop can split the text in more than one way, as in `(\w+)*\1`; loops over an empty match, coming from JavaScript or PCRE2; an optional conditional, as in `(?(1)a|b)?`; and a sticky pattern after an empty match.
+Four things cannot be made the same and get a "behaves differently" note: a group inside a loop that is used by a backreference, when the loop can split the text in more than one way, as in `(\w+)*\1`; loops over an empty match, coming from JavaScript or PCRE2; an optional part with a conditional or a backreference, as in `(?(1)a|b)?`; and a sticky pattern after an empty match.
 
-The output is checked on versions 2.5.148 and 2026.9.29 of the module. It is a target only: matches are not simulated, and `--from pyregex` is refused. `regex` and `python-regex` are accepted as other names for `pyregex`.
+The output is checked on versions 2.5.148 and 2026.9.29 of the module. `regex` and `python-regex` are accepted as other names for `pyregex`.
+
+## Python's regex module as a source
+
+`--from pyregex` reads patterns written for the module. Use it to move to another engine, or to go back to plain `re`:
+
+```sh
+node dist/cli.js --from pyregex --to js --flags V '[[a-z]--[aeiou]]+' --text 'why me'
+```
+
+```text
+/[b-df-hj-np-tv-z]+/u
+
+REWRITTEN SAFELY  Version 1 of the regex module allows classes inside classes and the operators ||, ~~, && and --. The class was worked out and written in plain form.
+  [[a-z]--[aeiou]]+
+  ^^^^^^^^^^^^^^^^^
+
+Python regex matches (simulated): "why"@0 "m"@4
+JavaScript matches (simulated): "why"@0 "m"@4
+```
+
+Flags are `i`, `m`, `s`, `x`, `a`, `u`, `f` and `V` (version 1). Inside the pattern, `(?V0)` and `(?V1)` work too. Without a version the tool reads version 0, as the module does.
+
+| Topic | What the module does | What the tool does |
+| --- | --- | --- |
+| `[[a-z]--[aeiou]]` | Class operators, in version 1 only | Works the class out. Without `V` the same text means something else, and is read that way |
+| Groups with one name | They are one group with one number | Gives each its own number and says which. Refused when a reference could mean either one in a loop |
+| `(?&name)`, `(?1)`, `(?R)`, `(?(DEFINE)...)` | Calls to a group | Writes the group out where it is called, or keeps the call for PCRE2. Recursion goes to PCRE2 only |
+| `\m` `\M` | Start and end of a word | Lookarounds |
+| `(?\|...)` `\K` `(*SKIP)` `(*PRUNE)` | As in PCRE2 | Kept for PCRE2, refused elsewhere |
+| `a{,3}` | No minimum | `a{0,3}` |
+| `f` flag | `ß` also matches `ss` | Converts one letter to one letter, with a note |
+| `\p{Greek}` with `i` | Sometimes also the other cases of its letters, depending on what stands next to it | Looks at the letter itself, with a note. In a class the other cases always count, and are written out |
+| `(?i:x)\|[^ab]` | Can miss matches when only part of a choice ignores case | Converts the written meaning, with a note |
+
+Refused, because no other engine has anything like it or because the module itself does not give one clear answer: fuzzy matching such as `(?:foo){e<=1}`, named lists `\L<name>`, the `r`, `p`, `w`, `b` and `e` flags, `\N{NAME}`, a flag such as `(?a)` in the middle of a pattern, a class that holds both `\d` and `\D`, and a call to a group that stands inside a lookbehind. In version 1 with `i`, some class operators on large properties are refused too.
 
 ## What is simulated
 
 - JavaScript matches on the web page come from your browser's own engine.
-- Python and PCRE2 matches, on the web page and from `--text`, come from a simulator in this project and not from those engines. So do Java matches. The tests compare the simulator with real Python, PCRE2 and Java. It does not know what Java leaves in a group that did not match, and it sees whole characters where Java can see half an emoji; notes say where that matters.
-- `regex` matches are not simulated and not run anywhere by the tool. The web page and `--text` show the source side only, and no input for the whole pattern is searched for. The notes and their small examples still apply; the tests run those examples on the real engines.
+- Matches of Python, its `regex` module, PCRE2 and Java, on the web page and from `--text`, come from a simulator in this project and not from those engines. The tests compare the simulator with the real ones. It does not know what Java leaves in a group that did not match, and it sees whole characters where Java can see half an emoji; notes say where that matters.
+- A few things are left out of the simulator, such as full case folding (`ß` and `ss`) in the `regex` module, and half an emoji in a Java lookbehind. The tool then says that the matches are not known and does not guess.
 - The backtracking check is done by recheck, which reads JavaScript only. Other flavours are converted to JavaScript first, so the check is about the converted pattern.
 
 ## Known limits
@@ -493,7 +527,7 @@ Not supported, and refused with a reason:
 - `\p{Lu}`, `\p{Ll}` and other properties that are about case, together with the `i` flag
 - `\N{NAME}` and the `L` flag in Python
 - Lookbehinds with backreferences, or with groups of varying length, to or from JavaScript
-- Python's `regex` module as a source
+- From Python's `regex` module: see [Python's regex module as a source](#pythons-regex-module-as-a-source)
 - From Java: see [Java as a source](#java-as-a-source)
 - Towards Java: conditionals, script extensions, binary properties that Java does not have, and lookbehinds without a maximum length or with a backreference
 
@@ -504,7 +538,7 @@ Good to know:
 - With `i`, JavaScript treats U+0345 (a combining Greek mark) as a letter. This one is not reported.
 - PCRE2 has an optimisation called auto-possessification that is meant to be invisible but changes some results. In 10.49, `/.*\R/` does not match `"1\r"`, `/ *(?>(?:xy)?) /` does not match two spaces, `/(*UTF)\v*\S/` does not match U+2028, and a pattern that calls itself with `(?R)` can miss matches because its last item is taken as the end. For PCRE2 patterns the tool follows the documented meaning, and it adds `(*NO_AUTO_POSSESS)` where its own output could be affected.
 - With `i` and `v` together, V8 does not match the other case of `\q{k}` and `\p{ASCII}`, which the specification asks for. The tool follows the specification and says so in a note.
-- PCRE2 (10.49) ends a `\X` after a pair of flag letters even when a combining mark follows. Java and the `regex` module keep the mark with the flag, as Unicode says.
+- PCRE2 (10.49) ends a `\X` after one or two flag letters even when a combining mark follows. Java and the `regex` module keep the mark with the flag, as Unicode says.
 - V8 reports empty matches between the two halves of an emoji even with the `u` flag, which the specification does not allow. The tests ignore those.
 - Patterns are checked for validity by this tool's own parser for Python and PCRE2, and by the running engine for JavaScript. Limits that depend on how an engine was built, such as the size of a compiled pattern, are not checked.
 
@@ -527,10 +561,10 @@ The figures here are draw.io files in [docs/diagrams/](docs/diagrams/). To chang
 - **Address bar**: the page keeps what you typed in the part of the URL after `#`, so a link reopens the same conversion. That part of a URL is not sent to the web server.
 - **Command line tool** (`src/cli.ts`): reads the options, one pattern or a batch file, calls the library and prints text or JSON.
 - **Library entry** (`src/index.ts`): `convert()`, which ties the parts below together, plus `toCode()` and `underline()`.
-- **Parser** (`src/parser.ts`, and `src/java.ts` for what Java does differently): one parser for the four source flavours. It checks that the pattern is valid and produces a tree that records what each part matches.
-- **Writer** (`src/generate.ts`, helped by `src/analyse.ts`): writes the tree in the target flavour and collects the notes. Python's `regex` module exists only here, as a target.
+- **Parser** (`src/parser.ts`, with `src/java.ts` and `src/regexmod.ts` for what Java and Python's `regex` module do differently): one parser for the five flavours. It checks that the pattern is valid and produces a tree that records what each part matches.
+- **Writer** (`src/generate.ts`, helped by `src/analyse.ts`): writes the tree in the target flavour and collects the notes.
 - **Replacement strings** (`src/replacement.ts`): reads a replacement string in the source flavour and writes it in the target one.
-- **Simulator** (`src/simulate.ts`): a small backtracking matcher that follows the rules of JavaScript, Python, PCRE2 and Java. It shows Python, PCRE2 and Java matches without those engines being installed.
+- **Simulator** (`src/simulate.ts`): a small backtracking matcher that follows the rules of each engine. It shows Python, `regex`, PCRE2 and Java matches without those engines being installed.
 - **Difference search** (`src/witness.ts`): runs the source and converted patterns on generated inputs in the simulator and returns one on which they differ.
 - **Character tables** (`src/charset.ts`, `src/props.ts`): what `\w`, `\s`, `\d` and `\p{...}` stand for in each engine, and which letters count as the same when case is ignored.
 - **Backtracking check** (`src/backtracking.ts`): converts the pattern to JavaScript and hands it to recheck, which is bundled and loaded only when the check runs.
@@ -566,7 +600,7 @@ There is no database. Everything is held in memory for the length of one convers
 
 [Edit in draw.io](docs/diagrams/data-model.drawio)
 
-- **Node** has one of nineteen kinds: `empty`, `never`, `char`, `set`, `dot`, `assert`, `wordb`, `group`, `atomic`, `look`, `quant`, `backref`, `cond`, `seq`, `alt`, and four that only PCRE2 has: `call`, `keep`, `grapheme` and `verb`. A node says what it matches, so `$` in Python and `$` in JavaScript become `assert` nodes of different kinds (`eosnl` and `eos`).
+- **Node** has one of nineteen kinds: `empty`, `never`, `char`, `set`, `dot`, `assert`, `wordb`, `group`, `atomic`, `look`, `quant`, `backref`, `cond`, `seq`, `alt`, and four for things that JavaScript and Python's `re` lack: `call`, `keep`, `grapheme` and `verb`. A node says what it matches, so `$` in Python and `$` in JavaScript become `assert` nodes of different kinds (`eosnl` and `eos`).
 - **Note** is the unit of explanation. `code` is a stable name such as `dollar-newline`; `spans` point back into the source pattern.
 - **Match** is a list: entry 0 is the whole match and entry `n` is group `n`.
 
@@ -599,7 +633,7 @@ The tool writes no other files and reads no configuration file.
 - **Heavy work runs in web workers.** A pattern can take very long to match, and a worker can be stopped where the page itself cannot.
 - **State lives in the URL hash.** A conversion can be shared as a link, and the hash is never sent to a server, so sharing does not break the promise that nothing leaves the browser.
 - **The backtracking check is a separate entry.** recheck is much larger than the converter, so it is loaded only when the check is asked for.
-- **`regex` is a target only.** Writing it needs the writer alone. Reading it would need its rules in the parser and the simulator as well. `canRead()` in `src/ast.ts` is the one place that says which flavours can be read.
+- **One class per family of rules.** Java and the `regex` module each extend the base parser and override only what they do differently, so a fix to the shared part reaches all five.
 - **No runtime dependencies in the converter.** The library works in a browser, in Node and in a worker without any setup.
 
 ## Project layout
@@ -609,6 +643,7 @@ The tool writes no other files and reads no configuration file.
 | `src/parse.ts` | Picks the parser for a flavour |
 | `src/parser.ts` | The parser for JavaScript, Python and PCRE2. It produces a tree that records what each part matches |
 | `src/java.ts` | The same for Java, built on that parser |
+| `src/regexmod.ts` | The same for Python's `regex` module |
 | `src/generate.ts` | Writes the tree in the target flavour and collects the notes |
 | `src/analyse.ts` | Questions about a tree that the parser, the writer and the simulator share, such as how long a part can be |
 | `src/simulate.ts`, `src/witness.ts` | The simulator, and the search for an input on which two patterns differ |
@@ -640,7 +675,7 @@ python3 -m http.server 4731 --bind 127.0.0.1 --directory site
 
 ## How it is tested
 
-`npm test` runs patterns on Node, on `python3` and on the PCRE2 library, before and after conversion, and compares every match position and every group. When a JDK is installed, Java patterns and Java output are run on `java.util.regex` in the same way, and when the `regex` module is installed, so is the output for it.
+`npm test` runs patterns on Node, on `python3` and on the PCRE2 library, before and after conversion, and compares every match position and every group. When a JDK is installed, Java patterns and Java output are run on `java.util.regex` in the same way, and when the `regex` module is installed, so are its patterns and the output for it.
 
 - A corpus of 1148 pattern and flag combinations in [test/corpus.ts](test/corpus.ts), each converted to all the other flavours, and run on about 12 inputs.
 - 4,000 random patterns per run (3,000 without a JDK) from a fixed seed. `npm run fuzz -- 3000 7` runs 3,000 per flavour with another seed.
@@ -688,8 +723,8 @@ These were choices with more than one reasonable answer. Each is easy to change.
 | Which Java is read | Java 21 | The newest at hand. Where Java 11 reads a pattern differently, a note says so |
 | Java versions | Output is meant for Java 11 and newer | Java 8 can start a match in the middle of an emoji in ways the marker does not fix. 11, 17 and 21 were tested |
 | Java flags | Never `UNICODE_CASE` or `UNICODE_CHARACTER_CLASS` | Their rules match none of the other languages, so lists are written out instead. The output is longer but means the same |
-| Name of the `regex` target | `pyregex`, with `regex` and `python-regex` as other names | `regex` alone could be read as "any regex" |
-| `regex` module | A target only, with word and space lists written out | Reading needs a parser and a simulator of its own. Its own `\w` and `\b` match none of the source languages |
+| Name of the `regex` flavour | `pyregex`, with `regex` and `python-regex` as other names | `regex` alone could be read as "any regex" |
+| `regex` module | Both directions. Fuzzy matching, named lists and the `r`, `p`, `w`, `b` and `e` flags are refused | No other engine has anything like them. Its own `\w` and `\b` match none of the other languages, so lists are written out |
 | Batch option name | `--batch <file>`, short `-b` | Says what it does; `--file` could be read as "the pattern is in this file" |
 | Batch file format | One pattern on each line, or a `.json` list chosen by the file name | Lines are the easiest to produce with `grep`. No comment syntax, because `#` can start a pattern |
 | Batch exit code | The highest code any pattern would give | A build script can fail on "anything not clean" with one check |

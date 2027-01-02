@@ -1,4 +1,3 @@
-import { canRead } from '../src/ast.ts';
 import type { BacktrackingReport } from '../src/backtracking.ts';
 import type { Conversion, Flavour, Match, Note, Target } from '../src/index.ts';
 import { FLAG_HELP } from '../src/parse.ts';
@@ -6,29 +5,29 @@ import { pieces, verdict as overall } from './marks.ts';
 import type { Request } from './worker.ts';
 
 const NAMES: Record<Target, string> = { js: 'JavaScript', python: 'Python re', pcre2: 'PCRE2', java: 'Java', pyregex: 'Python regex module' };
-/** The regex module can be written but not read, so it is offered as a target only. */
-const TARGETS = Object.keys(NAMES) as Target[];
-const FLAVOURS = TARGETS.filter(canRead);
+const FLAVOURS = Object.keys(NAMES) as Flavour[];
 const FLAGS: Record<Flavour, [string, string][]> = {
   js: [['i', 'ignore case'], ['m', 'multiline'], ['s', 'dot matches all'], ['u', 'unicode'], ['v', 'unicode sets'], ['y', 'sticky']],
   python: [['i', 'IGNORECASE'], ['m', 'MULTILINE'], ['s', 'DOTALL'], ['x', 'VERBOSE'], ['a', 'ASCII']],
   pcre2: [['i', 'caseless'], ['m', 'multiline'], ['s', 'dotall'], ['x', 'extended'], ['u', 'UTF + UCP'], ['D', 'dollar end only'], ['U', 'ungreedy'], ['A', 'anchored']],
   java: [['i', 'CASE_INSENSITIVE'], ['m', 'MULTILINE'], ['s', 'DOTALL'], ['x', 'COMMENTS'], ['u', 'UNICODE_CASE'], ['U', 'UNICODE_CHARACTER_CLASS'], ['d', 'UNIX_LINES']],
+  pyregex: [['i', 'IGNORECASE'], ['m', 'MULTILINE'], ['s', 'DOTALL'], ['x', 'VERBOSE'], ['a', 'ASCII'], ['f', 'FULLCASE'], ['V', 'VERSION1']],
 };
 type State = { from: Flavour; to: Target; pattern: string; flags: string; replacement: string; text: string };
 
 const EXAMPLES: { name: string; state: Partial<State> & Pick<State, 'from' | 'to' | 'pattern'> }[] = [
   { name: '$ and newline', state: { from: 'python', to: 'js', pattern: '^\\w+@example\\.com$', text: 'sam@example.com\n' } },
-  { name: 'Dates and \\d', state: { from: 'js', to: 'python', pattern: '(?<y>\\d{4})-(?<m>\\d\\d)', flags: 'u', replacement: '$<m>/$<y>', text: '2026-12 and ٢٠٢٦-١٢' } },
+  { name: 'Dates', state: { from: 'js', to: 'python', pattern: '(?<y>\\d{4})-(?<m>\\d\\d)', flags: 'u', replacement: '$<m>/$<y>', text: '2026-12 and ٢٠٢٦-١٢' } },
   { name: 'Unset group', state: { from: 'python', to: 'js', pattern: '(")?\\w+\\1', text: '"one" two' } },
   { name: 'Possessive', state: { from: 'pcre2', to: 'js', pattern: '(?>"[^"]*+")\\s*(;)', flags: 'u', text: '"a"; "b" ;' } },
   { name: 'Verbose', state: { from: 'python', to: 'pcre2', pattern: '(\\d+)   # amount\n\\s*\n(kg|lb)  # unit', flags: 'xi', text: '12 KG, 3lb' } },
   { name: 'Lookbehind', state: { from: 'js', to: 'python', pattern: '(?<=\\$|USD )\\d+', flags: 'u', text: '$42 USD 17 €9' } },
-  { name: 'Set operations', state: { from: 'js', to: 'pcre2', pattern: '[\\p{L}--[a-z]]+', flags: 'v', text: 'ABC déjà vu' } },
+  { name: 'Sets', state: { from: 'js', to: 'pcre2', pattern: '[\\p{L}--[a-z]]+', flags: 'v', text: 'ABC déjà vu' } },
   { name: 'Slow', state: { from: 'js', to: 'python', pattern: '^(a+)+$', flags: 'u', text: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab' } },
   { name: 'To Java', state: { from: 'python', to: 'java', pattern: '\\b(?P<word>\\w+)\\s+(?P=word)\\b', flags: 'i', text: 'It is is fine' } },
   { name: 'From Java', state: { from: 'java', to: 'python', pattern: '[a-z&&[^aeiou]]+(?=\\.$)', flags: '', text: 'rhythm. try.' } },
-  { name: 'Python regex', state: { from: 'js', to: 'pyregex', pattern: '(?<=\\$\\s?)\\p{Lu}{3}', flags: 'u', text: 'pay $ USD or $EUR' } },
+  { name: 'From regex', state: { from: 'pyregex', to: 'js', pattern: '[\\p{L}--[aeiou]]++', flags: 'V', text: 'rhythm déjà' } },
+  { name: 'To regex', state: { from: 'js', to: 'pyregex', pattern: '(?<=\\$\\s?)\\p{Lu}{3}', flags: 'u', text: 'pay $ USD or $EUR' } },
   { name: 'Named parts', state: { from: 'pcre2', to: 'js', pattern: '(?(DEFINE)(?<byte>25[0-5]|2[0-4]\\d|1?\\d?\\d))^(?&byte)(?:\\.(?&byte)){3}$', flags: '', text: '192.168.0.1' } },
   { name: 'Recursion', state: { from: 'pcre2', to: 'python', pattern: '\\((?:[^()]++|(?R))*\\)', flags: 'u', text: '(a(b)c)' } },
 ];
@@ -106,7 +105,7 @@ const load = (): boolean => {
   const q = new URLSearchParams(location.hash.slice(1));
   if (!q.has('pattern')) return false;
   const f = (k: string, d: Flavour): Flavour => (FLAVOURS.includes(q.get(k) as Flavour) ? (q.get(k) as Flavour) : d);
-  Object.assign(state, { from: f('from', 'python'), to: TARGETS.includes(q.get('to') as Target) ? (q.get('to') as Target) : 'js', pattern: q.get('pattern') ?? '', flags: q.get('flags') ?? '', replacement: q.get('replacement') ?? '', text: q.get('text') ?? '' });
+  Object.assign(state, { from: f('from', 'python'), to: FLAVOURS.includes(q.get('to') as Flavour) ? (q.get('to') as Target) : 'js', pattern: q.get('pattern') ?? '', flags: q.get('flags') ?? '', replacement: q.get('replacement') ?? '', text: q.get('text') ?? '' });
   return true;
 };
 
@@ -132,9 +131,6 @@ const stamp = (kind: string, text: string) => {
 
 const fillForm = () => {
   for (const k of ['from', 'to', 'pattern', 'replacement', 'text'] as const) $<HTMLInputElement>(k).value = state[k];
-  const swap = $<HTMLButtonElement>('swap');
-  swap.disabled = !canRead(state.to);
-  swap.title = swap.disabled ? `${NAMES[state.to]} patterns cannot be read yet, so the direction cannot be swapped` : 'Swap source and target';
   mark([]);
   $('flags').replaceChildren(
     // A flag without a button of its own, from a link or a pasted pattern, gets one while it is on.
@@ -241,7 +237,7 @@ const showMatches = async (c: Conversion | null) => {
   verdict.className = 'verdict';
   verdict.replaceChildren();
   if (!c) return void sides.forEach((s) => s.replaceChildren());
-  const engine = (f: Target) => (f === 'js' ? "your browser's engine" : canRead(f) ? 'simulated' : 'not run here');
+  const engine = (f: Target) => (f === 'js' ? "your browser's engine" : 'simulated');
   const jobs = [
     { flavour: state.from, pattern: state.pattern as string | null, flags: state.flags, runner: matcherA },
     { flavour: state.to, pattern: c.pattern, flags: c.flags, runner: matcherB },
@@ -249,7 +245,6 @@ const showMatches = async (c: Conversion | null) => {
   const replies = await Promise.all(
     jobs.map((j) => {
       if (j.pattern === null) return Promise.resolve({ ok: false, error: 'No converted pattern to run.' } as Reply<Match[]>);
-      if (!canRead(j.flavour)) return Promise.resolve({ ok: false, error: `These patterns are not run in the browser. Paste the converted pattern into Python to compare; the notes above say where it can differ.` } as Reply<Match[]>);
       return j.runner.run<Match[]>({ kind: 'match', pattern: j.pattern, flags: j.flags, flavour: j.flavour, text });
     }),
   );
@@ -258,7 +253,7 @@ const showMatches = async (c: Conversion | null) => {
     const j = jobs[i]!;
     const side = sides[i]!;
     side.replaceChildren(el('h3', { textContent: NAMES[j.flavour] }), el('p', { className: 'engine', textContent: engine(j.flavour) }));
-    if (!r!.ok) return void side.append(el('p', { className: !canRead(j.flavour) && j.pattern !== null ? 'soft' : 'error', textContent: r!.error }));
+    if (!r!.ok) return void side.append(el('p', { className: 'error', textContent: r!.error }));
     const ms = r!.value;
     side.append(highlight(text, ms));
     side.append(ms.length ? table(text, ms) : el('p', { className: 'soft', textContent: 'No match.' }));
@@ -281,7 +276,7 @@ const showMatches = async (c: Conversion | null) => {
       void showMatches(c);
     };
     verdict.append(' The whole pattern gives a different result on ', code(input), b2);
-  } else if (!c.witness && canRead(state.to) && c.notes.some((n) => n.kind === 'differs') && c.pattern !== null) verdict.append(' A quick search found no text on which the whole pattern differs, but the note above still applies.');
+  } else if (!c.witness && c.notes.some((n) => n.kind === 'differs') && c.pattern !== null) verdict.append(' A quick search found no text on which the whole pattern differs, but the note above still applies.');
 };
 
 const showBacktracking = async () => {
@@ -343,11 +338,10 @@ const update = async () => {
 
 for (const id of ['from', 'to'] as const) {
   const s = $<HTMLSelectElement>(id);
-  s.append(...(id === 'to' ? TARGETS : FLAVOURS).map((f) => el('option', { value: f, textContent: NAMES[f] })));
+  s.append(...FLAVOURS.map((f) => el('option', { value: f, textContent: NAMES[f] })));
   s.onchange = () => {
     if (id === 'from') state.from = s.value as Flavour;
     else state.to = s.value as Target;
-    $<HTMLButtonElement>('swap').disabled = !canRead(state.to);
     if (id === 'from') {
       state.flags = [...state.flags].filter((f) => FLAGS[state.from].some(([x]) => x === f)).join('');
       fillForm();
@@ -372,7 +366,7 @@ for (const id of ['pattern', 'replacement', 'text'] as const) {
 // Pasting /pattern/flags over the whole field fills in the pattern and the flags. A path such as /usr/bin is left alone.
 $<HTMLTextAreaElement>('pattern').onpaste = (e) => {
   const box = e.target as HTMLTextAreaElement;
-  const m = state.from !== 'python' && box.selectionStart === 0 && box.selectionEnd === box.value.length ? /^\s*\/([^]+)\/([a-zA-Z]*)\s*$/.exec(e.clipboardData?.getData('text/plain') ?? '') : null;
+  const m = !['python', 'pyregex'].includes(state.from) && box.selectionStart === 0 && box.selectionEnd === box.value.length ? /^\s*\/([^]+)\/([a-zA-Z]*)\s*$/.exec(e.clipboardData?.getData('text/plain') ?? '') : null;
   if (!m || [...m[2]!].some((f) => !(f in FLAG_HELP[state.from]))) return;
   e.preventDefault();
   clearTimeout(typing);
@@ -382,7 +376,6 @@ $<HTMLTextAreaElement>('pattern').onpaste = (e) => {
 };
 $('swap').onclick = () => {
   const to = state.to;
-  if (!canRead(to)) return;
   const next: Partial<State> = { from: to, to: state.from };
   if (current?.pattern != null) Object.assign(next, { pattern: current.pattern, flags: current.flags, replacement: current.replacement ?? '' });
   else next.flags = [...state.flags].filter((f) => FLAGS[to].some(([x]) => x === f)).join('');

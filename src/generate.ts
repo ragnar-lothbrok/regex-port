@@ -1,7 +1,7 @@
 /** Writes a pattern tree in the target flavour. */
-import { type EscMode, type Fold, type Node, type Note, type Parsed, type Prop, type SetItem, type Span, type Target, children, eitherOr, seq, some, walk } from './ast.ts';
-import { alwaysSet, canBacktrack, captures, groupBodies, hasCapture, len, mayPreferEmpty, nullable, pcreLookbehindError, textKind } from './analyse.ts';
-import { type Range, MAX_CP, closeOver, complement, escContents, firstDifference, itemMatches, jsPropName, normalise, propRegex, variants } from './charset.ts';
+import { type EscMode, type ExampleRequest, type Fold, type Node, type Note, type Parsed, type ParserNote, type Prop, type SetItem, type Span, type Target, children, eitherOr, seq, some, walk } from './ast.ts';
+import { alwaysSet, astralSafe, canBacktrack, captures, emptyPassUnset, groupBodies, halfBehind, hasCapture, len, mayPreferEmpty, nullable, pcreLookbehindError, repeatsGroup, textKind } from './analyse.ts';
+import { type Range, MAX_CP, closeOver, complement, escContents, firstDifference, inRanges, itemMatches, jsPropName, normalise, otherCases, propRegex, variants } from './charset.ts';
 import { javaProp, pcreProp } from './props.ts';
 
 /**
@@ -24,8 +24,7 @@ type Config = { target: Target; wide: boolean };
 type Need = boolean | null;
 type Out = { text: string; prec: 'atom' | 'quant' | 'seq' | 'alt'; need: Need };
 
-export type ExampleRequest = { pattern: string; flags: string; input: string };
-export type Draft = Omit<Note, 'example'> & { ask?: ExampleRequest };
+export type Draft = ParserNote;
 
 export type Generated = {
   pattern: string;
@@ -77,6 +76,8 @@ class Generator {
   source: Node;
   notes = new Map<string, Draft>();
   groupMap: number[] = [0];
+  /** The numbers from the first pass, for a reference that stands to the left of its group in a lookbehind. */
+  firstMap: number[] = [0];
   outGroups = 0;
   names = new Map<string, string>();
   dots = new Set<string>();
@@ -90,6 +91,7 @@ class Generator {
     this.cfg = cfg;
     this.target = cfg.target;
     this.source = parsed.node;
+    this.parsed = parsed; // needed while the calls are written out
     this.parsed = parsed = this.writeOutCalls(parsed);
     this.crossJs = (parsed.flavour === 'js') !== (cfg.target === 'js');
     walk(parsed.node, (n) => {
@@ -107,6 +109,7 @@ class Generator {
 
   get js() { return this.target === 'js'; }
   get py() { return this.target === 'python'; }
+  get fromRx() { return this.src === 'pyregex'; }
   /** Python's third-party regex module. Its syntax is that of re with additions; its lists and lookbehinds are its own. */
   get rx() { return this.target === 'pyregex'; }
   /** Targets whose own case rules fit no source, so letters are written out where they differ. */
@@ -144,6 +147,7 @@ class Generator {
     this.count = (n) => (n ? on++ : off++);
     this.gen(this.parsed.node, false, new Set());
     this.count = null;
+    this.firstMap = this.groupMap;
     // Inline modifiers are new in JavaScript, so mixed patterns spell out both cases instead.
     // The regex module (2.5 and 2026.9) can miss a match when part of a choice is in (?i:...), as in (?i:s)|[^A-Za-z]/ on "İ/".
     const choice = (n: Node) => n.t === 'alt' || n.t === 'cond' || (n.t === 'quant' && n.min === 0);
@@ -168,12 +172,12 @@ class Generator {
       this.safe('needs-version', 'Inline modifiers such as (?i:...) need a JavaScript engine with ES2025 support, for example Node 23 or newer.');
     this.wholePattern();
     if (this.helperAt.length) {
-      const shifted = this.groupMap.some((to, from) => to !== from);
+      const shifted = this.groupMap.some((to, from) => to !== from && from <= this.parsed.groupCount);
       this.note(
         shifted ? 'differs' : 'safe',
         'extra-groups',
         shifted
-          ? `JavaScript has no atomic groups, so each one was written as a lookahead plus a backreference. That adds capture groups and moves the numbers: ${this.groupMap.flatMap((to, from) => (to !== from ? [`group ${from} is now ${to}`] : [])).join(', ')}.`
+          ? `JavaScript has no atomic groups, so each one was written as a lookahead plus a backreference. That adds capture groups and moves the numbers: ${this.groupMap.flatMap((to, from) => (to !== from && from <= this.parsed.groupCount ? [`group ${from} is now ${to}`] : [])).join(', ')}.`
           : 'JavaScript has no atomic groups, so they were written as a lookahead plus a backreference. This adds an extra capture group at the end; your own group numbers stay the same.',
         shifted ? { pattern: '(?>a+)(b)', flags: this.src === 'pcre2' ? 'u' : '', input: 'aab' } : undefined,
       );
@@ -186,6 +190,8 @@ class Generator {
       if (this.parsed.sticky) flags += 'y';
     } else if (this.py || this.rx) {
       if (!this.cfg.wide) flags += 'a';
+      // With re.ASCII, Python does not find a match when the pattern starts with (?u:\d): it looks for an ASCII digit first.
+      if (this.py && !this.cfg.wide && /^(\((\?P<\w+>|\?:)?)*\(\?u:/.test(text)) throw new WrongConfig();
       if (this.rx) text = splitOpposites(text);
       if (this.rx && this.parsed.sticky) {
         this.safe('sticky', `The regex module has no sticky flag. \\G at the start pins every match to the place where the search starts, which is the same thing.`);
@@ -205,8 +211,8 @@ class Generator {
     } else {
       if (this.cfg.wide) flags += 'u';
       else text = `(*UTF)${text}`;
-      if (some(this.parsed.node, (n) => (n.t === 'atomic' && nullable(n.body)) || (n.t === 'quant' && n.kind === 'possessive' && n.min === 0 && !['char', 'set', 'dot'].includes(n.body.t)) || (!this.cfg.wide && n.t === 'quant' && n.body.t === 'set' && n.body.items.some((x) => x.t === 'esc' && 'hv'.includes(x.k))))) {
-        this.safe('auto-possess', 'PCRE2 (seen in 10.49) can miss matches when an optional atomic or possessive group follows a repeat, or when \\h or \\v is repeated without Unicode mode. (*NO_AUTO_POSSESS) switches off the optimisation that causes it.');
+      if (some(this.parsed.node, (n) => n.t === 'call' || (n.t === 'atomic' && nullable(n.body)) || (n.t === 'quant' && n.kind === 'possessive' && n.min === 0 && !['char', 'set', 'dot'].includes(n.body.t)) || (!this.cfg.wide && n.t === 'set' && n.items.some((x) => x.t === 'esc' && 'hv'.includes(x.k)) && some(this.parsed.node, (x) => x.t === 'quant' && (x.max > 1 || x.min !== x.max))))) {
+        this.safe('auto-possess', 'PCRE2 (seen in 10.49) can miss matches when an optional atomic or possessive group follows a repeat, when a pattern calls itself or one of its groups, or when \\h or \\v is repeated or follows a repeat without Unicode mode. (*NO_AUTO_POSSESS) switches off the optimisation that causes it.');
         text = `(*NO_AUTO_POSSESS)${text}`;
       }
       if (this.parsed.shared.size) flags += 'J';
@@ -310,18 +316,18 @@ class Generator {
       case 'call': // those another engine cannot run were replaced before this
         return this.leaf(n.n === 0 ? '(?R)' : `(?${n.n})`);
       case 'keep':
-        if (!this.rx) this.note('cannot', 'reset-start', `\\K moves the start of the match, and ${NAMES[this.target]} has nothing like it. Put a capture group around the part after it and read that group instead.`);
+        if (!this.rx && !this.pcre) this.note('cannot', 'reset-start', `\\K moves the start of the match, and ${NAMES[this.target]} has nothing like it. Put a capture group around the part after it and read that group instead.`);
         else if (this.sealed) this.note('cannot', 'reset-start', 'The regex module can report a wrong start when \\K sits inside an atomic group or a possessive repeat. Move the \\K out of it.');
         return this.leaf('\\K', null, 'seq');
       case 'grapheme':
-        if (!this.rx && !this.java) this.note('cannot', 'grapheme', `\\X stands for one user-visible character, such as a letter with its accents or an emoji made of several parts. ${NAMES[this.target]} has nothing like it${this.py ? '; the regex module does' : ''}.`);
-        if ((this.rx || (this.java && some(this.parsed.node, (x) => x.t === 'quant' && some(x, (y) => y.t === 'grapheme')))) && !(this.parsed.node.t === 'grapheme' || (this.parsed.node.t === 'quant' && this.parsed.node.body === n && this.parsed.node.min < 2)))
-          this.note('differs', 'grapheme-start', `PCRE2 and ${NAMES[this.target]} do not always agree when \\X starts in the middle of a user-visible character, for example after a "." that matched only the first part of an emoji. Text that is matched in whole characters is not affected.`, { pattern: this.rx ? '\\X.' : '(\\X*).?+ ', flags: 'u', input: this.rx ? '\u{1F469}\u200D\u{1F467}' : '\u{1F469}\u200D\u{1F467} a' });
+        if (!this.rx && !this.java && !this.pcre) this.note('cannot', 'grapheme', `\\X stands for one user-visible character, such as a letter with its accents or an emoji made of several parts. ${NAMES[this.target]} has nothing like it${this.py ? '; the regex module does' : ''}.`);
+        else if ((this.rx || this.pcre || this.fromRx || (this.java && some(this.parsed.node, (x) => x.t === 'quant' && some(x, (y) => y.t === 'grapheme')))) && !(this.parsed.node.t === 'grapheme' || (this.parsed.node.t === 'quant' && this.parsed.node.body === n && this.parsed.node.min < 2)))
+          this.note('differs', 'grapheme-start', `${NAMES[this.src]} and ${NAMES[this.target]} do not always agree when \\X starts in the middle of a user-visible character, for example after a "." that matched only the first part of an emoji. Text that is matched in whole characters is not affected.`, { pattern: this.rx || this.fromRx ? '\\X.' : '(\\X*).?+ ', flags: this.src === 'pcre2' ? 'u' : '', input: this.rx || this.fromRx ? '\u{1F469}\u200D\u{1F467}' : '\u{1F469}\u200D\u{1F467} a' });
         return this.leaf('\\X');
       case 'verb':
-        if (!this.rx) this.note('cannot', 'verb', `(*${n.k}) is a control verb that ${NAMES[this.target]} does not have.`);
-        else if (this.nested) this.note('cannot', 'verb', `Inside a group, the regex module and PCRE2 do not agree on what (*${n.k}) gives up. Only one outside every group can be converted.`);
-        else if (nullable(this.parsed.node)) this.note('differs', 'verb-empty', `Only when you look for all matches: after an empty match, the regex module stops at (*${n.k}), while PCRE2 goes on with the next character. The first match is not affected.`, { pattern: 'a*?(*PRUNE)', flags: 'u', input: 'ab' });
+        if (!this.rx && !this.pcre) this.note('cannot', 'verb', `(*${n.k}) is a control verb that ${NAMES[this.target]} does not have.`);
+        else if (this.nested) this.note('cannot', 'verb', `Inside a group, Python's regex module and PCRE2 do not agree on what (*${n.k}) gives up. Only one outside every group can be converted.`);
+        else if (nullable(this.parsed.node)) this.note('differs', 'verb-empty', `Only when you look for all matches: after an empty match, the regex module stops at (*${n.k}), while PCRE2 goes on with the next character. The first match is not affected.`, { pattern: 'a*?(*PRUNE)', flags: this.src === 'pcre2' ? 'u' : '', input: 'ab' });
         return this.leaf(`(*${n.k})`, null, 'seq');
       case 'alt': {
         if (n.reset) return this.branchReset(n, follow, set);
@@ -330,12 +336,15 @@ class Generator {
         return { text: outs.map((o) => o.text).join('|'), prec: 'alt', need };
       }
       case 'seq': {
-        const seen = new Set(set);
+        // In a lookbehind that is matched from right to left, the items on the right come first.
+        const back = this.backward && (this.src === 'js' || this.fromRx);
+        const seen = new Set(back ? [...set, ...alwaysSet(n)] : set);
         const raw = n.items.map((x, i) => {
+          if (back) for (const g of captures(x)) if (!set.has(g)) seen.delete(g);
           if (x.t === 'wordb') this.beside = { before: n.items[i - 1], after: n.items[i + 1] };
           const o = this.gen(x, follow || n.items.slice(i + 1).some((y) => len(y).min > 0), seen);
           this.beside = null;
-          for (const g of alwaysSet(x)) seen.add(g);
+          if (!back) for (const g of alwaysSet(x)) seen.add(g);
           return o;
         });
         const { outs, need } = this.agree(raw, true);
@@ -355,7 +364,7 @@ class Generator {
     );
   }
   srcFold: Fold | null = null;
-  get srcAscii(): boolean { return this.src === 'python' && this.srcFold === 'ascii'; }
+  get srcAscii(): boolean { return (this.src === 'python' || this.src === 'pyregex') && this.srcFold === 'ascii'; }
 
   char(cp: number, i: Fold | null): Out {
     if (this.js && !this.cfg.wide && cp > 0xffff) throw new WrongConfig();
@@ -448,7 +457,7 @@ class Generator {
     const inline: string[] = [];
     const apart: string[] = [];
     const escs: Extract<SetItem, { t: 'esc' }>[] = [];
-    const prop = (gc: string, no: boolean) => `\\${no ? 'P' : 'p'}{${gc}}`;
+    const prop = (gc: string, no: boolean) => `\\${no ? 'P' : 'p'}{${this.java && gc === 'Alphabetic' ? 'Is' : ''}${gc}}`;
     for (const it of items) {
       if (it.t === 'range') lits.push([it.lo, it.hi]);
       else if (it.t === 'ranges') raw.push(...(it.neg ? complement(it.ranges) : it.ranges));
@@ -474,8 +483,7 @@ class Generator {
             const unicode = (globalThis as { process?: { versions?: { unicode?: string } } }).process?.versions?.unicode ?? 'data from your browser';
             if (long) this.safe('property-long', `Python's re has no \\p{...}, so the characters of \\p{${name}} were written out (Unicode ${unicode}). That is a long list. The third-party regex module knows the property itself: convert to pyregex for a short pattern.`);
             else this.safe('property-expanded', `Python's re has no \\p{...}. \\p{${name}} is a short list, so its characters were written out (Unicode ${unicode}).`);
-            // JavaScript lets the other case of a listed letter match too.
-            raw.push(...(this.src === 'js' && i ? closeOver(listed, i) : listed));
+            raw.push(...listed);
           }
         }
       } else if (this.js) {
@@ -515,8 +523,8 @@ class Generator {
         if (gcs.length === 0) p.raw.push(...(it.neg ? complement(ranges) : ranges));
         else if (this.py) {
           // Unicode shorthand in an ASCII-mode pattern, or PCRE2's wider \w.
-          if (it.mode === 'pcre')
-            this.note('differs', 'word-marks', 'With u, \\w in PCRE2 also matches combining marks and all connector punctuation. Python\'s \\w does not, and re has no way to ask for them.', { pattern: '\\w', flags: 'u', input: '\u0301' });
+          if (it.mode === 'pcre' || it.mode === 'pyregex')
+            this.note('differs', 'word-marks', `${it.mode === 'pcre' ? 'With u, \\w in PCRE2' : '\\w in the regex module'} also matches combining marks and all connector punctuation. Python's \\w does not${it.mode === 'pcre' ? '' : ', and matches numbers such as "²" that the module leaves out'}, and re has no way to ask for the other list.`, { pattern: '\\w', flags: it.mode === 'pcre' ? 'u' : '', input: '\u0301' });
           p.apart.push(`${this.cfg.wide ? '' : '(?u:'}\\${it.neg ? it.k.toUpperCase() : it.k}${this.cfg.wide ? '' : ')'}`);
         } else {
           if (this.js && !this.cfg.wide) throw new WrongConfig();
@@ -534,7 +542,12 @@ class Generator {
     const wantLits = i ? closeOver(lits, i) : normalise(lits);
     const covered = (p: Plan, cp: number) => p.fixed.some((it) => itemMatches(it, cp));
     const casedProp = items.some((it) => it.t === 'prop' && (it.prop.kind === 'bin' || ['Lu', 'Ll', 'Lt', 'LC'].includes(it.prop.value)));
+    // Under the i flag JavaScript and the regex module let a property match the other cases of its characters, or leave them out.
+    const propCase = this.js || this.rx // the regex module may join alternatives into one class, so a lone property counts as well
+      ? items.flatMap((it) => (it.t !== 'prop' ? [] : otherCases(it.prop, this.js && it.neg, this.js ? 'uni' : 'pyregex').flatMap(([lo, hi]) => Array.from({ length: hi - lo + 1 }, (_, k) => lo + k)).filter((c) => (this.rx && it.neg) || !(inRanges(raw, c) || inRanges(wantLits, c) || items.some((x) => x.t === 'prop' && itemMatches(x, c))))))
+      : [];
     const mismatch = (p: Plan, iOn: boolean): number | null => {
+      if (iOn && propCase.length) return propCase[0]!;
       if (iOn && casedProp) return 0x41; // these properties change meaning under the i flag
       const have = iOn ? closeOver([...lits, ...p.raw], this.fold) : normalise([...lits, ...p.raw]);
       const want = normalise([...wantLits, ...p.raw]);
@@ -554,7 +567,7 @@ class Generator {
     let members: string;
     const litText = (rs: SetItem[]) => rs.map((r) => (r.t === 'range' ? this.ranges([[r.lo, r.hi]]) : '')).join('');
     if (!okOff && (bad !== null || this.spell)) {
-      if (this.spell || this.lists || offPlan.raw.length || escs.length) {
+      if (this.spell || this.lists || propCase.length || offPlan.raw.length || escs.length) {
         if (this.lists) this.spelledOut();
         use = offPlan;
         need = false;
@@ -614,7 +627,7 @@ class Generator {
     const visit = (n: Node, inside: number[], behind: boolean): Node => {
       if (n.t === 'call') {
         // The regex module has calls of its own, but reads a lookbehind backwards and refuses a number that two groups share.
-        if (this.rx && !behind && !inBehind.has(n.n) && !special && (times.get(n.n) ?? 1) === 1 && !(n.n === 0 && parsed.sticky)) return n;
+        if ((this.rx || this.pcre) && !behind && !inBehind.has(n.n) && !special && (times.get(n.n) ?? 1) === 1 && !(n.n === 0 && parsed.sticky)) return n;
         if (!inside.length) this.callAt = n.span;
         const problem = this.callProblem(n, groups.get(n.n)!, inside, special);
         if (problem) {
@@ -622,7 +635,7 @@ class Generator {
           return { t: 'empty' };
         }
         const copy = visit(uncaptured(groups.get(n.n)!), [...inside, n.n], behind);
-        if (!this.rx) this.early.push({ kind: 'safe', code: 'call-written-out', message: `${NAMES[this.target]} cannot call a group again, so the text of the group was repeated where it was called.`, ...(n.span ? { spans: [n.span] } : {}) });
+        if (!this.rx && !this.pcre) this.early.push({ kind: 'safe', code: 'call-written-out', message: `${NAMES[this.target]} cannot call a group again, so the text of the group was repeated where it was called.`, ...(n.span ? { spans: [n.span] } : {}) });
         return { ...copy, ...(n.span ? { span: n.span } : {}) };
       }
       if (inside.length && ++size > 5000) {
@@ -665,7 +678,7 @@ class Generator {
       });
       return hit;
     };
-    if (n === 0 || reaches(n, new Set())) return `This pattern calls itself, which ${T} ${this.rx ? 'cannot do here' : 'cannot do. Python\'s regex module can: convert to pyregex instead'}.`;
+    if (n === 0 || reaches(n, new Set())) return `This pattern calls itself, which ${T} ${this.rx || this.pcre ? 'cannot do here' : this.fromRx ? 'cannot do' : 'cannot do. Python\'s regex module can: convert to pyregex instead'}.`;
     const own = new Set([n, ...captures(body)]);
     if (some(body, (x) => (x.t === 'backref' || x.t === 'cond') && own.has(x.n))) return `The called group refers to its own captures, so its text cannot simply be repeated for ${T}.`;
     // Called before the group it refers to is complete.
@@ -744,7 +757,7 @@ class Generator {
       if (this.nativeEsc(it, false)) return this.leaf(body);
       if (mode === 'ascii') return this.explainEsc(it), this.leaf(`(?a:${body})`);
       if (mode === 'py') return this.leaf(`(?u:${body})`);
-      if (mode === 'pcre' && this.cfg.wide) {
+      if ((mode === 'pcre' || mode === 'pyregex') && this.cfg.wide) {
         this.set([it], false, null); // adds the note about \w
         return this.leaf(body);
       }
@@ -785,7 +798,7 @@ class Generator {
 
   /** (?|...): each alternative numbers its groups from the same place. */
   branchReset(n: Extract<Node, { t: 'alt' }>, follow: boolean, set: Set<number>): Out {
-    if (!this.rx) this.note('cannot', 'branch-reset', `In (?|...) the alternatives share their group numbers, and ${NAMES[this.target]} cannot do that. Use (?:...) and read whichever group matched.`);
+    if (!this.rx && !this.pcre) this.note('cannot', 'branch-reset', `In (?|...) the alternatives share their group numbers, and ${NAMES[this.target]} cannot do that. Use (?:...) and read whichever group matched.`);
     const from = this.outGroups;
     let most = from;
     const parts = n.items.map((x) => {
@@ -835,7 +848,8 @@ class Generator {
       const no = ++this.outGroups;
       this.helperAt.push(no);
       const b = this.gen(body, false, set);
-      return { text: `(?=(${b.text}))\\${no}`, prec: 'seq', need: b.need };
+      // Inside a lookbehind JavaScript works from right to left, so the piece that looks comes last.
+      return { text: this.backward ? `\\${no}(?<=(${b.text}))` : `(?=(${b.text}))\\${no}`, prec: 'seq', need: b.need };
     }
     const b = this.gen(body, false, set);
     if (this.py) this.safe('needs-version', 'Atomic groups and possessive quantifiers need Python 3.11 or newer.');
@@ -861,14 +875,19 @@ class Generator {
   loopNotes(n: Extract<Node, { t: 'quant' }>): void {
     const other = this.src === 'js' ? NAMES[this.target] : NAMES[this.src];
     const u = this.src === 'pcre2' ? 'u' : '';
-    if (this.rx && n.max > 1 && canBacktrack(n.body) && captures(n.body).some((g) => some(this.parsed.node, (x) => (x.t === 'backref' || x.t === 'cond') && x.n === g)))
+    const both = (this.rx || this.fromRx) && (this.py || this.src === 'python'); // re and regex agree on empty passes
+    if ((this.rx || this.fromRx) && n.max > 1 && canBacktrack(n.body) && captures(n.body).some((g) => some(this.parsed.node, (x) => (x.t === 'backref' || x.t === 'cond') && x.n === g)))
       this.note('differs', 'loop-backreference', 'Older versions of the regex module (seen in 2026.9.29, gone in 2027.1.1) take a shortcut when a group in a loop is used by a backreference. When the loop can split the text in more than one way, they can miss a match or report a shorter one.', { pattern: '(\\w+)*\\1', flags: u, input: 'abccccd' });
-    if (this.rx && n.min === 0 && some(n.body, (x) => x.t === 'cond'))
-      this.note('differs', 'optional-conditional', 'Older versions of the regex module (seen in 2026.9.29, gone in 2027.1.1) remember that an optional conditional did not match, even after the group it asks about has changed. They can then miss a match.', { pattern: '()??cc1(?(1)#|c)?1', flags: u, input: 'cc1#1' });
+    if ((this.rx || this.fromRx) && !this.crossJs && n.max > 1 && nullable(n.body) && hasCapture(n.body) && some(this.parsed.node, (x) => x.t === 'backref'))
+      this.note('differs', 'loop-backreference', 'Older versions of the regex module (seen in 2026.9.29, gone in 2027.1.1) can leave other text in a group that is repeated and can match nothing, when a backreference elsewhere in the pattern made them try again. What the whole pattern matches stays the same.', { pattern: '.?(-+)x+(1*)+(\\1{2}n)', flags: u, input: '--x11----n' });
+    if ((this.rx || this.fromRx) && n.min !== n.max && some(n.body, (x) => x.t === 'cond' || (x.t === 'backref' && (!alwaysSet(this.parsed.node).has(x.n) || !this.bodies.has(x.n) || canBacktrack(this.bodies.get(x.n)!)))))
+      this.note('differs', 'optional-conditional', 'Older versions of the regex module (seen in 2026.9.29, gone in 2027.1.1) remember that an optional part with a conditional or a backreference did not match, even after the group it refers to has changed. They can then miss a match.', { pattern: '(?:x|(x))a(\\1,)?b', flags: u, input: 'xax,b' });
     if ((this.java || this.src === 'java') && n.max > 1 && nullable(n.body) && len(n.body).max > 0)
       this.note('differs', 'empty-loops', `The part being repeated can match an empty string. Java leaves the loop as soon as one pass matches nothing, even when more passes are required, while ${NAMES[this.java ? this.src : this.target]} carries on. Matches or groups can differ.`, { pattern: '(?:a|^){2}b', flags: u, input: 'ab' });
+    if ((this.java || this.src === 'java') && !this.crossJs && emptyPassUnset(n, this.src === 'java'))
+      this.note('differs', 'empty-loops', `The group being repeated can match an empty string. When an extra pass matches nothing, the group is left unset in Java and holds an empty string in ${NAMES[this.java ? this.src : this.target]}.`, { pattern: '()*a', flags: u, input: 'a' });
     if (!this.crossJs) {
-      if (n.max > 1 && mayPreferEmpty(n.body) && !(this.rx && this.src === 'python')) // re and regex agree here
+      if (n.max > 1 && mayPreferEmpty(n.body) && !both)
         this.note('differs', 'empty-loops', `The part being repeated can match an empty string. ${NAMES[this.src]} and ${NAMES[this.target]} stop such loops at different moments, so matches or groups can differ.`, { pattern: '(|1){0,2}-', flags: u, input: '1-' });
       return;
     }
@@ -882,7 +901,7 @@ class Generator {
   }
 
   backref(n: Extract<Node, { t: 'backref' }>, set: Set<number>): Out {
-    const no = this.groupMap[n.n]!;
+    const no = this.groupMap[n.n] ?? this.firstMap[n.n];
     const name = [...this.parsed.names].find(([x, g]) => g === n.n && !this.parsed.shared.has(x))?.[0];
     const text = name === undefined ? `\\${no}` : this.py || this.rx ? `(?P=${this.outName(name, n.n)})` : `\\k<${this.outName(name, n.n)}>`;
     let need: Need = null;
@@ -931,6 +950,15 @@ class Generator {
   // --- lookaround ---
 
   look(n: Extract<Node, { t: 'look' }>, set: Set<number>): Out {
+    const { backward } = this;
+    this.backward = !n.ahead;
+    const out = this.lookaround(n, set);
+    this.backward = backward;
+    return out;
+  }
+  backward = false;
+
+  lookaround(n: Extract<Node, { t: 'look' }>, set: Set<number>): Out {
     if (n.ahead) {
       const b = this.gen(n.body, false, set);
       return { text: `(?${n.neg ? '!' : '='}${b.text})`, prec: 'atom', need: b.need };
@@ -957,6 +985,12 @@ class Generator {
       // Java looks at how the lookbehind is written: an open-ended repeat is refused even inside {0}.
       if (len(body, { groups }).max === Infinity || some(body, (x) => x.t === 'quant' && x.max === Infinity)) {
         this.note('cannot', 'lookbehind-width', 'Java needs every lookbehind to have a maximum length it can work out, and this one has none.');
+        return this.leaf('');
+      }
+      // Nor does it work out a repeated group with a choice inside, unless the group is atomic. \b becomes such a choice here.
+      const choice = (x: Node): boolean => x.t === 'alt' || x.t === 'quant' || x.t === 'wordb' || x.t === 'cond' || (x.t === 'set' && x.items.some((it) => it.t === 'esc' && it.neg && it.mode !== 'ascii')) || children(x).some(choice);
+      if (some(body, (x) => x.t === 'quant' && x.max > 1 && (x.body.t !== 'atomic' || !canBacktrack(x.body.body)) && (x.kind !== 'possessive' || x.min === x.max) && choice(x.body))) {
+        this.note('cannot', 'lookbehind-width', 'Java cannot work out the length of a lookbehind that repeats a group with a choice inside, such as (?:a|b){1,2}. Write the repeats out.');
         return this.leaf('');
       }
       if (!astralSafe(body)) this.astralBehind = true;
@@ -1004,26 +1038,27 @@ class Generator {
       );
     const other = NAMES[this.java ? this.src : this.target]; // in notes about Java
     const fromJava = this.src === 'java';
+    const stops = fromJava || this.fromRx; // \G does not move after an empty match
     if ((this.src === 'js' || fromJava) !== this.steps && mayPreferEmpty(parsed.node))
       this.note('differs', 'empty-matches', `Only when you look for all matches: after an empty match, ${NAMES[this.steps ? this.target : this.src]} moves on one character, while ${NAMES[this.steps ? this.src : this.target]} first tries for a longer match at the same place. The first match is not affected by this.`, { pattern: '|a', flags: this.src === 'pcre2' ? 'u' : '', input: 'a' });
     if ((this.java || fromJava) && parsed.unit !== 'utf16' && nullable(parsed.node))
-      this.note('differs', 'empty-in-pair', 'Only when you look for all matches: after an empty match Java moves on by half of a character outside the Basic Multilingual Plane, such as an emoji, so it can report an empty match in the middle of one. Other text is not affected.', { pattern: 'a?', flags: this.src === 'python' || fromJava ? '' : 'u', input: '\u{1F600}' });
+      this.note('differs', 'empty-in-pair', 'Only when you look for all matches: after an empty match Java moves on by half of a character outside the Basic Multilingual Plane, such as an emoji, so it can report an empty match in the middle of one. Other text is not affected.', { pattern: 'a?', flags: this.src === 'python' || stops ? '' : 'u', input: '\u{1F600}' });
     if (this.java || fromJava) {
-      const stale = staleGroups(parsed.node);
+      const stale = staleGroups(parsed.node, fromJava);
       if (stale.length)
         this.note('differs', 'stale-groups', `Java does not always clear a group when it backs out of an attempt. That can happen to a group inside an atomic group, a possessive repeat, a lookaround or a repeated group: here, group ${stale.join(', ')}. Java may then report text for it that ${other} does not. A backreference to such a group can change the match as well.`, { pattern: '(?=(b))c|K', flags: this.src === 'pcre2' ? 'u' : '', input: 'bK' });
     }
-    if (fromJava && !some(parsed.node, (n) => n.t === 'char' && n.cp > 0xffff)) {
-      const behind = some(parsed.node, (n) => n.t === 'look' && !n.ahead && !astralSafe(n.body));
-      if (behind || (startsWithDot(parsed.node).dot && testsBefore(parsed.node)))
-        this.note('differs', 'half-characters', `Java reads text in halves of an emoji (UTF-16 units) unless the pattern itself contains such a character. Here "." ${behind ? 'or a lookbehind' : ''} can then start in the middle of one. ${NAMES[this.target]} sees whole characters. Text without emoji is not affected.`.replace('  ', ' '), { pattern: '\\B.', flags: '', input: 'a\u{1F600}' });
+    if (fromJava) {
+      const behind = halfBehind(parsed);
+      if (behind || (parsed.lastAstral === -1 && startsWithDot(parsed.node).dot && testsBefore(parsed.node)))
+        this.note('differs', 'half-characters', `Java reads text in halves of an emoji (UTF-16 units) unless the pattern itself contains such a character, for a lookbehind after it. Here "." ${behind ? 'or a lookbehind' : ''} can then start in the middle of one. ${NAMES[this.target]} sees whole characters. Text without emoji is not affected.`.replace('  ', ' '), { pattern: '\\B.', flags: '', input: 'a\u{1F600}' });
     }
-    if (fromJava && parsed.sticky && nullable(parsed.node) && !this.rx)
-      this.note('differs', 'sticky-empty', `Only when you look for all matches: a Java pattern that starts with \\G stops after an empty match, while ${NAMES[this.target]} moves on one character and tries again. The first match is not affected.`, { pattern: '\\Ga?', flags: '', input: 'b' });
+    if (stops && parsed.sticky && nullable(parsed.node) && !this.rx)
+      this.note('differs', 'sticky-empty', `Only when you look for all matches: in ${NAMES[this.src]}, a pattern that starts with \\G stops after an empty match, while ${NAMES[this.target]} moves on one character and tries again. The first match is not affected.`, { pattern: '\\Ga?', flags: '', input: 'b' });
     if (parsed.sticky && this.py)
-      this.note('differs', 'sticky', 'Python has no flag that pins the match to the start position. Call pattern.match(text, pos) instead of search(), and do not use finditer().', fromJava ? { pattern: '\\Ga', flags: '', input: 'ba' } : { pattern: 'a', flags: this.src === 'js' ? 'uy' : 'uA', input: 'ba' });
+      this.note('differs', 'sticky', 'Python has no flag that pins the match to the start position. Call pattern.match(text, pos) instead of search(), and do not use finditer().', stops ? { pattern: '\\Ga', flags: '', input: 'ba' } : { pattern: 'a', flags: this.src === 'js' ? 'uy' : 'uA', input: 'ba' });
     if (parsed.sticky && this.java)
-      this.note('differs', 'sticky', 'Java has no flag that pins the match to the start position. Set matcher.region(pos, text.length()) and call lookingAt() instead of find().', { pattern: 'a', flags: this.src === 'js' ? 'uy' : 'uA', input: 'ba' });
+      this.note('differs', 'sticky', 'Java has no flag that pins the match to the start position. Set matcher.region(pos, text.length()) and call lookingAt() instead of find().', stops ? { pattern: '\\Ga', flags: '', input: 'ba' } : { pattern: 'a', flags: this.src === 'js' ? 'uy' : 'uA', input: 'ba' });
   }
 }
 
@@ -1035,19 +1070,6 @@ const tidy = (spans: Span[]): Span[] => {
 
 const flipCase = (s: string): string => s[0] + (s[1] === s[1]!.toLowerCase() ? s[1]!.toUpperCase() : s[1]!.toLowerCase()) + s.slice(2);
 const samePlan = (a: { inline: string[]; raw: Range[]; apart: string[] }, b: typeof a) => a.inline.join() === b.inline.join() && a.apart.join() === b.apart.join() && String(a.raw) === String(b.raw);
-
-/**
- * Java reads a lookbehind in UTF-16 units unless the pattern text has a character
- * outside the BMP after it. That goes unnoticed when nothing in the lookbehind can
- * match such a character, or when it is one "anything but" class: the second half
- * of the pair then stands in for the whole character.
- */
-export const astralSafe = (body: Node): boolean => {
-  const bmpItem = (x: SetItem) => (x.t === 'range' ? x.hi <= 0xffff : x.t === 'esc' ? !x.neg && (x.mode === 'ascii' || x.k === 'h' || x.k === 'v') : false);
-  const one = body.t === 'group' ? body.body : body;
-  if (one.t === 'dot' || (one.t === 'set' && one.neg && one.items.every(bmpItem) && !one.items.some((x) => x.t === 'range' && x.hi >= 0xd800 && x.lo <= 0xdfff))) return true;
-  return !some(body, (n) => n.t === 'dot' || n.t === 'backref' || (n.t === 'char' && n.cp > 0xffff) || (n.t === 'set' && (n.neg || !n.items.every(bmpItem))));
-};
 
 /**
  * The regex module joins alternatives that are one character long, and stops with an internal error when
@@ -1081,7 +1103,7 @@ const testsBefore = (n: Node): boolean => {
  * It does not restore groups after an atomic group, a possessive repeat, a lookaround or a repeated
  * group once the rest of the pattern fails. A group that every match sets is always overwritten.
  */
-export const staleGroups = (root: Node): number[] => {
+export const staleGroups = (root: Node, inJava: boolean): number[] => {
   const always = alwaysSet(root);
   const out = new Set<number>();
   /**
@@ -1093,7 +1115,7 @@ export const staleGroups = (root: Node): number[] => {
     if (n.t === 'atomic' || n.t === 'look') once = true;
     if (n.t === 'quant' && (n.max > 1 || n.kind === 'possessive')) {
       // Java restores a capture group that is itself repeated, unless that happens inside another repeat.
-      if (n.body.t === 'group' && n.kind !== 'possessive' && len(n.body).max > 0) {
+      if (n.body.t === 'group' && (!inJava || repeatsGroup(n)) && n.kind !== 'possessive' && len(n.body).max > 0) {
         if (looped || (once && !always.has(n.body.n))) out.add(n.body.n);
         return visit(n.body.body, once, true);
       }

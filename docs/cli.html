@@ -70,11 +70,11 @@ regex-port --from &lt;flavour&gt; --to &lt;flavour&gt; --batch &lt;file&gt;</cod
   <table>
     <thead><tr><th>Option</th><th>Meaning</th></tr></thead>
     <tbody>
-      <tr><td><code>-f</code>, <code>--from</code></td><td>Source flavour: <code>js</code>, <code>python</code> or <code>pcre2</code>. Required.</td></tr>
-      <tr><td><code>-t</code>, <code>--to</code></td><td>Target flavour: the same names, or <code>pyregex</code>. Required.</td></tr>
+      <tr><td><code>-f</code>, <code>--from</code></td><td>Source flavour: <code>js</code>, <code>python</code>, <code>pyregex</code>, <code>pcre2</code> or <code>java</code>. Required.</td></tr>
+      <tr><td><code>-t</code>, <code>--to</code></td><td>Target flavour: the same names. Required.</td></tr>
       <tr><td><code>-F</code>, <code>--flags</code></td><td>Flags of the source pattern, for example <code>im</code>.</td></tr>
       <tr><td><code>-r</code>, <code>--replace</code></td><td>A replacement string in the source flavour, converted along with the pattern.</td></tr>
-      <tr><td><code>-x</code>, <code>--text</code></td><td>Sample text. Prints the matches before and after, from the simulator. Matches of <code>pyregex</code> are not simulated.</td></tr>
+      <tr><td><code>-x</code>, <code>--text</code></td><td>Sample text. Prints the matches before and after, from the simulator.</td></tr>
       <tr><td><code>-b</code>, <code>--batch</code></td><td>A file of patterns to convert in one run. See <a href="#batch">Many patterns at once</a>.</td></tr>
       <tr><td><code>--json</code></td><td>Print the whole result as JSON.</td></tr>
       <tr><td><code>--no-check</code></td><td>Skip the backtracking check.</td></tr>
@@ -85,7 +85,6 @@ regex-port --from &lt;flavour&gt; --to &lt;flavour&gt; --batch &lt;file&gt;</cod
   <ul>
     <li>Other names for the flavours: <code>javascript</code> and <code>ecmascript</code> for <code>js</code>, <code>py</code> for <code>python</code>, <code>pcre</code> and <code>php</code> for <code>pcre2</code>.</li>
     <li>Java flags are the letters of its inline flags, <code>imsuxdU</code>. Give a Java pattern as the regex itself, <code>\d+</code>, not as it stands in a Java string.</li>
-    <li><code>pyregex</code> works with <code>--to</code> only, because the tool cannot read those patterns.</li>
     <li>For JavaScript and PCRE2 you can write <code>/pattern/flags</code> instead of using <code>--flags</code>. If you pass <code>--flags</code>, the slashes are read as part of the pattern.</li>
     <li>Use <code>-</code> as the pattern to read it from standard input. One newline at the end is dropped.</li>
     <li>If a pattern starts with a dash, put <code>--</code> before it.</li>
@@ -193,7 +192,7 @@ REWRITTEN SAFELY  Java allows classes inside classes and &amp;&amp; for what two
     <li>The full table is in the <a href="https://github.com/ragnar-lothbrok/regex-port#java-as-a-source">README</a>.</li>
   </ul>
 
-  <h2 id="pyregex">Python's regex module as a target</h2>
+  <h2 id="pyregex">Python's regex module</h2>
   <p><code>--to pyregex</code> writes a pattern for <a href="https://pypi.org/project/regex/">regex</a>, a module you install next to Python's own <code>re</code>. It knows <code>\p{...}</code> and lookbehinds of any length, which <code>re</code> does not. <code>regex</code> and <code>python-regex</code> are accepted as other names.</p>
 <pre><code>node dist/cli.js --from js --to pyregex '/(?&lt;=\$\s?)\p{Lu}{3}/u'</code></pre>
 <pre id="pyregex-example"><code>regex.compile(r"(?&lt;=\$[\t-\r \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]?)\p{Lu}{3}")
@@ -203,10 +202,20 @@ REWRITTEN SAFELY  \s covers a slightly different list of characters in JavaScrip
         ^^</code></pre>
   <ul>
     <li>The output is checked on versions 2.5.148 and 2026.9.29 of the module.</li>
-    <li>Matches are not simulated: <code>--text</code> prints the source side only, and in JSON <code>matches.target</code> and <code>witness</code> are null.</li>
-    <li>The module's own <code>\w</code>, <code>\b</code> and <code>\s</code> match none of the source languages. The tool writes lists out, or sets <code>regex.ASCII</code> where that means the same.</li>
-    <li>A backreference to a group inside a loop, as in <code>(\w+)*\1</code>, gets a "behaves differently" note, because the module can miss a match there.</li>
+    <li>The module's own <code>\w</code>, <code>\b</code> and <code>\s</code> match none of the other languages. The tool writes lists out, or sets <code>regex.ASCII</code> where that means the same.</li>
+    <li>A backreference to a group inside a loop, as in <code>(\w+)*\1</code>, gets a "behaves differently" note, because older versions of the module can miss a match there.</li>
   </ul>
+  <p>The other direction works too. <code>--from pyregex</code> reads patterns written for the module, with class operators (flag <code>V</code>), groups that share a name, <code>\m</code>, <code>\M</code>, group calls and the rest:</p>
+<pre><code>node dist/cli.js --from pyregex --to js --flags V '[[a-z]--[aeiou]]+' --text 'why me'</code></pre>
+<pre id="from-pyregex-example"><code>/[b-df-hj-np-tv-z]+/u
+
+REWRITTEN SAFELY  Version 1 of the regex module allows classes inside classes and the operators ||, ~~, &amp;&amp; and --. The class was worked out and written in plain form.
+  [[a-z]--[aeiou]]+
+  ^^^^^^^^^^^^^^^^^
+
+Python regex matches (simulated): "why"@0 "m"@4
+JavaScript matches (simulated): "why"@0 "m"@4</code></pre>
+  <p>Refused as a source: fuzzy matching such as <code>(?:foo){e&lt;=1}</code>, named lists <code>\L&lt;name&gt;</code>, and the <code>r</code>, <code>p</code>, <code>w</code>, <code>b</code> and <code>e</code> flags. No other engine has anything like them.</p>
 
   <h2>JSON output</h2>
   <p>With <code>--json</code> the result is one JSON object on standard output. The exit code is the same as without it.</p>
@@ -307,7 +316,7 @@ REWRITTEN SAFELY  \s covers a slightly different list of characters in JavaScrip
   <table>
     <thead><tr><th>Field</th><th>Type</th><th>Meaning</th></tr></thead>
     <tbody>
-      <tr><td><code>from</code>, <code>to</code></td><td>string</td><td><code>js</code>, <code>python</code> or <code>pcre2</code>.</td></tr>
+      <tr><td><code>from</code>, <code>to</code></td><td>string</td><td><code>js</code>, <code>python</code>, <code>pyregex</code>, <code>pcre2</code> or <code>java</code>.</td></tr>
       <tr><td><code>pattern</code></td><td>string or null</td><td>The converted pattern. Null when it cannot be converted.</td></tr>
       <tr><td><code>flags</code></td><td>string</td><td>Flags for the converted pattern, in the target's letters.</td></tr>
       <tr><td><code>code</code></td><td>string or null</td><td>Pattern and flags, ready to paste into the target language.</td></tr>
@@ -316,7 +325,7 @@ REWRITTEN SAFELY  \s covers a slightly different list of characters in JavaScrip
       <tr><td><code>groups</code></td><td>array of numbers</td><td><code>groups[n]</code> is the number that source group <code>n</code> has in the converted pattern. They differ when helper groups were added.</td></tr>
       <tr><td><code>witness</code></td><td>object or null</td><td>An input on which your whole pattern gives different results, when a search found one: <code>input</code>, and the matches as <code>source</code> and <code>target</code>.</td></tr>
       <tr><td><code>backtracking</code></td><td>object or null</td><td>Result of the backtracking check. Null with <code>--no-check</code>. <code>status</code> is <code>ok</code>, <code>warning</code> (with <code>growth</code>, an optional <code>degree</code> and an <code>attack</code> input) or <code>unknown</code> (with a <code>reason</code>).</td></tr>
-      <tr><td><code>matches</code></td><td>object</td><td>Only with <code>--text</code> and a converted pattern: the matches as <code>source</code> and <code>target</code>. <code>target</code> is null for <code>pyregex</code>.</td></tr>
+      <tr><td><code>matches</code></td><td>object</td><td>Only with <code>--text</code> and a converted pattern: the matches as <code>source</code> and <code>target</code>. Either is null when the simulator does not cover the pattern.</td></tr>
     </tbody>
   </table>
   </div>

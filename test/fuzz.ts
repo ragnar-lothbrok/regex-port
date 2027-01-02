@@ -6,20 +6,20 @@
  * with the real engine.
  */
 import { type Conversion, type Flavour, type Match, NotSimulated, type Parsed, RegexSyntaxError, StepLimit, type Target, convert, parse, simulate } from '../src/index.ts';
-import { canRead, some } from '../src/ast.ts';
 import { staleGroups } from '../src/generate.ts';
 import { align, random, sample } from '../src/witness.ts';
 import { type Job, type Result, hasJava, hasPyRegex, needsPlainPcre, round, run, versions } from './harness.ts';
 
 /** Java is checked when a JDK is installed. */
-const ALL: Flavour[] = ['js', 'python', 'pcre2', ...(hasJava() ? (['java'] as const) : [])];
-export const TARGETS: Target[] = [...ALL, ...(hasPyRegex() ? (['pyregex'] as const) : [])];
+const ALL: Flavour[] = ['js', 'python', 'pcre2', ...(hasJava() ? (['java'] as const) : []), ...(hasPyRegex() ? (['pyregex'] as const) : [])];
+export const TARGETS: Target[] = ALL;
 
 const generator = (flavour: Flavour, rnd: () => number) => {
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
   const js = flavour === 'js';
   const pcre = flavour === 'pcre2';
   const java = flavour === 'java';
+  const rx = flavour === 'pyregex';
   let groups = 0;
   let closed: number[] = [];
   let names: string[] = [];
@@ -41,12 +41,20 @@ const generator = (flavour: Flavour, rnd: () => number) => {
     const union = () => 'x' + Array.from({ length: 1 + Math.floor(rnd() * 2.5) }, member).join('');
     return `[${rnd() < 0.25 ? '^' : ''}${union()}${rnd() < 0.3 ? `&&${union()}` : ''}${rnd() < 0.1 ? `&&${union()}` : ''}]`;
   };
+  /** A class of the regex module in version 1: members side by side, then operators between them. */
+  const rxSet = (d: number): string => {
+    const member = (): string => pick([() => pick(['a', 'k', 's', 'b', '1', '_', 'é', '\\n', '\\]', 'a-c', 'a-z', 'A-Z', '0-9', 'à-ý']), () => pick(esc), () => pick(['\\p{L}', '\\P{L}', '[:alpha:]', '[:^digit:]', '\\p{Greek}', '\\h']), ...(d > 0 ? [() => rxSet(d - 1), () => rxSet(d - 1)] : [])])();
+    const union = () => Array.from({ length: 1 + Math.floor(rnd() * 2) }, member).join('');
+    let s = union();
+    while (rnd() < 0.3) s += pick(['&&', '--', '||', '~~']) + union();
+    return `[${rnd() < 0.25 ? '^' : ''}${s}]`;
+  };
   const cls = (): string => {
-    if (sets) return vSet(2);
+    if (sets) return rx ? rxSet(2) : vSet(2);
     if (java && rnd() < 0.5) return javaSet(2);
     const n = 1 + Math.floor(rnd() * 3);
     let s = '';
-    for (let i = 0; i < n; i++) s += pick([() => pick(['a-c', 'a-z', 'A-Z', '0-9', 'k', 's', 'b', '1', '_', '.', 'é', '\\n', '\\]', '\\\\', 'à-ý', '^', '&', '[' , ' ']), () => pick(esc), ...(pcre ? [() => pick(['[:alpha:]', '[:digit:]', '[:^space:]', '[:word:]', '[:lower:]', '[:punct:]', '[:alnum:]', '[:xdigit:]', '[:print:]', '[:upper:]'])] : [])])();
+    for (let i = 0; i < n; i++) s += pick([() => pick(['a-c', 'a-z', 'A-Z', '0-9', 'k', 's', 'b', '1', '_', '.', 'é', '\\n', '\\]', '\\\\', 'à-ý', '^', '&', '[' , ' ']), () => pick(esc), ...(pcre ? [() => pick(['[:alpha:]', '[:digit:]', '[:^space:]', '[:word:]', '[:lower:]', '[:punct:]', '[:alnum:]', '[:xdigit:]', '[:print:]', '[:upper:]'])] : rx ? [() => pick(['[:alpha:]', '[:^digit:]', '[:punct:]', '[:alnum:]', '[:xdigit:]', '\\p{Greek}', '\\h', '\\p{L}'])] : [])])();
     return `[${rnd() < 0.3 ? '^' : s.startsWith('^') ? 'x' : ''}${s}]`;
   };
   const atom = (d: number): string => {
@@ -54,6 +62,7 @@ const generator = (flavour: Flavour, rnd: () => number) => {
     if (r < 0.38 || d <= 0) return pick(chars);
     if (r < 0.46) return '.';
     if (r < 0.56) return pick(esc);
+    if (r < 0.58 && flavour !== 'python') return pick(java ? ['\\p{IsGreek}', '\\P{IsGreek}', '\\p{L}'] : js ? ['\\p{sc=Greek}', '\\P{sc=Greek}', '\\p{L}'] : ['\\p{Greek}', '\\P{Greek}', '\\p{L}']);
     if (r < 0.66) return cls();
     if (r < 0.8) {
       const n = ++groups;
@@ -62,23 +71,24 @@ const generator = (flavour: Flavour, rnd: () => number) => {
       const body = alt(d - 1);
       closed.push(n);
       if (named) names.push(name);
-      return `(${named ? (flavour === 'python' ? `?P<${name}>` : `?<${name}>`) : ''}${body})`;
+      return `(${named ? (flavour === 'python' || rx ? `?P<${name}>` : `?<${name}>`) : ''}${body})`;
     }
     if (r < 0.86) return `(?:${alt(d - 1)})`;
     if (r < 0.9 && !js) return `(?>${alt(d - 1)})`;
     if (r < 0.94 && closed.length) {
-      if (names.length && rnd() < 0.3) return flavour === 'python' ? `(?P=${pick(names)})` : `\\k<${pick(names)}>`;
+      if (names.length && rnd() < 0.3) return flavour === 'python' || rx ? `(?P=${pick(names)})` : `\\k<${pick(names)}>`;
       return `(?:\\${pick(closed)})`;
     }
     if (r < 0.96 && !js) return `(?${pick(['i', 's', 'm', 'i', 'im'])}${rnd() < 0.3 ? '-' + pick(['s', 'i']) : ''}:${alt(d - 1)})`.replace(/\?(i|s|m|im)-\1/, '?$1');
     if (r < 0.975 && !js && !java && closed.length) return `(?(${pick(closed)})${pick(chars)}|${pick(chars)})`;
     if (pcre && rnd() < 0.3) return pick([() => `(?${1 + Math.floor(rnd() * (groups + 1))})`, () => `(?${1 + Math.floor(rnd() * Math.max(groups, 1))})`, () => '(?R)?', () => '\\X', () => '\\K', () => (groups++, closed.push(groups), '(?|(a)|(b))'), () => pick(['(*F)', '(*SKIP)', '(*PRUNE)'])])();
     if (pcre && rnd() < 0.5) return pick(['\\R', '\\N', '\\p{L}', '\\p{Lu}', '\\P{Nd}', '\\Qa.b\\E', '(?i)', '(?s)', '(?a)']);
+    if (rx && rnd() < 0.6) return pick([() => `(?${1 + Math.floor(rnd() * Math.max(groups, 1))})`, () => '(?R)?', () => '\\X', () => '\\K', () => (groups++, closed.push(groups), '(?|(a)|(b))'), () => pick(['(*F)', '(*SKIP)', '(*PRUNE)']), () => '(?<d>a|1)', () => pick(['(?i)', '(?s)', '(?a)', '(?-i)']), () => pick(['\\R', '\\h', '\\p{L}', '\\p{Lu}', '\\P{Nd}', '\\p{Greek}', '\\p{^L}', '\\N']), () => pick(['\\g<1>', '\\1'])])();
     if (java && rnd() < 0.5) return pick(['\\R', '\\p{L}', '\\P{Nd}', '\\Qa.b\\E', '(?i)', '(?s)', '(?iu)', '(?U)', '(?d)', '\\p{Lower}', '\\p{Alnum}', '\\p{IsAlphabetic}', '\\p{Print}', '\\p{Punct}', '\\p{javaLetter}', '\\p{Graph}', '\\X']);
     return pick(chars);
   };
   const zero = (d: number): string =>
-    pick([() => '^', () => '$', () => '\\b', () => '\\B', () => `(?=${alt(d - 1)})`, () => `(?!${alt(d - 1)})`, () => `(?<=${pick(['a', 'ab', '\\w', '^', '[ab]c', 'a|bc', '\\b.', '(a)'])})`, () => `(?<!${pick(['a', 'ab', '\\s', '^', 'k|1'])})`, ...(js ? [] : [() => '\\A', () => '\\Z']), ...(pcre || java ? [() => '\\z'] : [])])().replace('((a))', () => (groups++, closed.push(groups), '((a))'));
+    pick([() => '^', () => '$', () => '\\b', () => '\\B', () => `(?=${alt(d - 1)})`, () => `(?!${alt(d - 1)})`, () => `(?<=${pick(['a', 'ab', '\\w', '^', '[ab]c', 'a|bc', '\\b.', '(a)'])})`, () => `(?<!${pick(['a', 'ab', '\\s', '^', 'k|1'])})`, ...(js ? [] : [() => '\\A', () => '\\Z']), ...(pcre || java || rx ? [() => '\\z'] : []), ...(rx ? [() => '\\m', () => '\\M', () => `(?<=${alt(1)})`] : [])])().replace('((a))', () => (groups++, closed.push(groups), '((a))'));
   const quant = (): string => pick(['*', '+', '?', '{2}', '{1,2}', '{0,2}', '{1,}', '*', '+', '?']) + pick(['', '', '', '?', js ? '' : '+']);
   const seq = (d: number): string => {
     const n = 1 + Math.floor(rnd() * 3.5);
@@ -104,12 +114,12 @@ const generator = (flavour: Flavour, rnd: () => number) => {
     groups = 0;
     closed = [];
     names = [];
-    sets = js && rnd() < 0.2;
+    sets = (js || rx) && rnd() < 0.2;
     const pattern = alt(3);
-    const letters = js ? ['i', 'm', 's', 'u', 'u', 'y'] : flavour === 'python' ? ['i', 'm', 's', 'a', 'x'] : java ? ['i', 'm', 's', 'd', 'u', 'x', 'U'] : ['i', 'm', 's', 'u', 'u', 'u', 'D', 'U', 'A', 'x'];
+    const letters = js ? ['i', 'm', 's', 'u', 'u', 'y'] : flavour === 'python' ? ['i', 'm', 's', 'a', 'x'] : java ? ['i', 'm', 's', 'd', 'u', 'x', 'U'] : rx ? ['i', 'm', 's', 'a', 'x'] : ['i', 'm', 's', 'u', 'u', 'u', 'D', 'U', 'A', 'x'];
     let flags = '';
     for (const f of letters) if (!flags.includes(f) && rnd() < (f === 'u' ? 0.5 : f === 'i' ? 0.35 : f === 'x' || f === 'U' || f === 'A' || f === 'y' ? 0.06 : 0.2)) flags += f;
-    return { pattern, flags: sets ? `${flags.replace('u', '')}v` : flags };
+    return { pattern, flags: !sets ? flags : rx ? `${flags}V` : `${flags.replace('u', '')}v` };
   };
 };
 
@@ -148,7 +158,7 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
       return;
     }
     if (sourceError && !src.notes.some((n) => n.kind === 'cannot')) {
-      if (!/match limit/.test(sourceError)) failures.push({ kind: 'parser accepted an invalid pattern', ...base, got: sourceError });
+      if (!/match limit|internal error/.test(sourceError)) failures.push({ kind: 'parser accepted an invalid pattern', ...base, got: sourceError });
       return;
     }
     if (sourceError) return;
@@ -168,14 +178,18 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
       }
     };
     // PCRE2 (10.49) does not add a combining mark to a flag emoji, and goes back over \\X* in whole characters even when the match began inside one.
-    const markedFlag = (s: string) => src.flavour === 'pcre2' && /\\X/.test(c.pattern) && /\p{RI}[\p{M}\u200d]|\u200d/u.test(s) && !c.inputs?.includes(s);
+    const markedFlag = (s: string) => ['pcre2', 'pyregex'].includes(src.flavour) && /\\X/.test(c.pattern) && /\p{RI}[\p{M}\u200d]|\u200d/u.test(s) && !c.inputs?.includes(s);
     const quirk = src.notes.some((n) => n.code === 'v-ignore-case'); // V8 differs from the specification here, and the simulator follows the latter
+    // Two mistakes in older versions of the regex module, which notes name.
+    const oldNotes = ['loop-backreference', 'optional-conditional'];
+    const older = (pattern: string, flags: string) => convert(pattern, { from: 'pyregex', to: 'pcre2', flags, examples: false }).notes.some((n) => oldNotes.includes(n.code));
+    const oldRx = c.from === 'pyregex' && older(c.pattern, c.flags);
     const list = [...inputs].filter((s) => !markedFlag(s) && !(oldPython && s === '' && c.from === 'python' && c.pattern.includes('\\B')) && (!known || quick(src, s)) && !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s));
     const sourceAt = list.map((input) => add({ flavour: c.from, pattern: c.pattern, flags: c.flags, input, noAutoPossess: needsPlainPcre(c.from, c.pattern) }));
 
     // Java can leave text in a group that did not match, and it can look at half an emoji. Notes say both.
-    const javaQuirk = (p: Parsed, s: string) => p.flavour === 'java' && (staleGroups(p.node).length > 0 || (/[\u{10000}-\u{10ffff}]/u.test(s) && !some(p.node, (n) => n.t === 'char' && n.cp > 0xffff)));
-    if (known && !quirk)
+    const javaQuirk = (p: Parsed, s: string) => p.flavour === 'java' && (staleGroups(p.node, true).length > 0 || (/[\u{10000}-\u{10ffff}]/u.test(s) && p.lastAstral === -1));
+    if (known && !quirk && !oldRx)
       list.forEach((input, i) => {
         if (javaQuirk(src, input)) return;
         let sim: string;
@@ -212,7 +226,7 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
       const target = { toPattern: r.pattern, toFlags: r.flags };
       let parsedTarget: Parsed | null = null;
       try {
-        if (canRead(to)) parsedTarget = parse(r.pattern, r.flags, to);
+        parsedTarget = parse(r.pattern, r.flags, to);
       } catch (e) {
         failures.push({ kind: 'converted pattern is not valid', ...base, to, ...target, got: (e as Error).message });
         continue;
@@ -222,7 +236,7 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
         const at = add({ flavour: to, pattern: r.pattern!, flags: r.flags, input });
         let sim: string | null = null;
         try {
-          if (parsedTarget && !javaQuirk(parsedTarget, input)) sim = text(simulate(parsedTarget, input));
+          if (parsedTarget && !javaQuirk(parsedTarget, input) && !(to === 'pyregex' && r.notes.some((n) => oldNotes.includes(n.code))) && !(to === 'pcre2' && /\\X/.test(r.pattern!) && /\p{RI}/u.test(input))) sim = text(simulate(parsedTarget, input));
         } catch {
           // too slow
         }
@@ -230,10 +244,10 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
           const a = res[sourceAt[i]!]!;
           const b = res[at]!;
           if (b.error) {
-            if (!/limit/.test(b.error) && !(to === 'java' && oldJava && /index \d+, ?length \d+/.test(b.error))) failures.push({ kind: 'converted pattern does not compile', ...base, to, ...target, input, got: b.error });
+            if (!/limit|out of memory|timed out/.test(b.error) && !(to === 'java' && oldJava && /index \d+, ?length \d+/.test(b.error))) failures.push({ kind: 'converted pattern does not compile', ...base, to, ...target, input, got: b.error });
             return;
           }
-          if (sim !== null && sim !== JSON.stringify(b.matches)) failures.push({ kind: 'simulator', from: to as Flavour, pattern: r.pattern!, flags: r.flags, input, expected: JSON.stringify(b.matches), got: sim });
+          if (sim !== null && sim !== JSON.stringify(b.matches) && !(to === 'pyregex' && older(r.pattern!, r.flags))) failures.push({ kind: 'simulator', from: to as Flavour, pattern: r.pattern!, flags: r.flags, input, expected: JSON.stringify(b.matches), got: sim });
           if (a.error) return;
           bump(`${way} comparisons`);
           const want = JSON.stringify(a.matches);

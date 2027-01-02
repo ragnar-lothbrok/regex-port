@@ -40,6 +40,9 @@ test('docs: the printed examples are what the tool prints', () => {
   assert.equal(block(page, 'cannot-example'), cannot.stdout.trimEnd());
   assert.equal(cannot.status, 2);
   assert.equal(block(page, 'pyregex-example'), cli('--from', 'js', '--to', 'pyregex', '/(?<=\\$\\s?)\\p{Lu}{3}/u').stdout.trimEnd());
+  const from = cli('--from', 'pyregex', '--to', 'js', '--flags', 'V', '[[a-z]--[aeiou]]+', '--text', 'why me').stdout.trimEnd();
+  assert.equal(block(page, 'from-pyregex-example'), from);
+  assert.ok(read('README.md').includes(from));
   assert.equal(block(page, 'java-example'), cli('--from', 'python', '--to', 'java', '^\\w+$').stdout.trimEnd());
 });
 

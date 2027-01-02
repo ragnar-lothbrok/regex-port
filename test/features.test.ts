@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { type Flavour, type Target, convert, underline } from '../src/index.ts';
+import { type Flavour, RegexSyntaxError, type Target, convert, parse, simulate, underline } from '../src/index.ts';
 
 const root = new URL('../', import.meta.url);
 const cli = (args: string[], input?: string) => spawnSync(process.execPath, ['src/cli.ts', ...args], { cwd: root, encoding: 'utf8', ...(input === undefined ? {} : { input }) });
@@ -207,7 +207,6 @@ test('java: matches are simulated on both sides', () => {
   const batch = cli(['-f', 'python', '-t', 'java', '--no-check', '-b', '-'], '\\bcat\\b\n(?(1)a|b)(x)\n');
   assert.match(batch.stdout, /^line +result +Java\n1 +converted +Pattern\.compile\(/);
   assert.equal(batch.status, 2);
-  assert.match(cli(['-f', 'pyregex', '-t', 'js', 'a']).stderr, /cannot be read yet/);
 });
 
 const fromJava: [pattern: string, flags: string, to: Target, code: string | null, ...notes: string[]][] = [
@@ -288,7 +287,6 @@ for (const [from, pattern, flags, code, ...codes] of pyregex)
     assert.equal(r.code, code);
     assert.deepEqual(r.notes.map((n) => n.code), codes);
     assert.equal(r.pattern === null, r.notes.some((n) => n.kind === 'cannot'));
-    assert.equal(r.witness, null, 'not simulated, so no whole-pattern example is searched for');
     for (const n of r.notes) if (n.kind === 'differs') assert.ok(n.example, `${n.code} has no example`);
   });
 
@@ -301,17 +299,112 @@ test('pyregex: a property that makes a long list for re points to this target', 
   assert.equal(convert('\\p{L}', { from: 'js', to: 'pyregex', flags: 'u' }).pattern, '\\p{L}');
 });
 
-test('pyregex: on the command line', () => {
-  const from = cli(['-f', 'pyregex', '-t', 'js', 'a']);
-  assert.equal(from.status, 3);
-  assert.match(from.stderr, /regex module cannot be read yet/);
+const fromModule: [pattern: string, flags: string, to: Target, code: string | null, ...notes: string[]][] = [
+  ['[[a-z]--[aeiou]]+', 'V', 'python', 're.compile(r"[b-df-hj-np-tv-z]+")', 'set-operations'],
+  ['(?<d>\\d+)/(?<d>\\d+)', 'a', 'js', '/(?<d>\\d+)\\/(?<d_2>\\d+)/u', 'one-group', 'duplicate-name'],
+  ['(?<q>\')a(?P=q)|(?<q>")b(?P=q)', '', 'pcre2', '/(?<q>\')a\\1|(?<q>")b\\2/uJ', 'one-group', 'duplicate-name'],
+  ['(?:(?<a>x)|(?<a>y)(?P=a))+', '', 'js', null, 'shared-group', 'one-group', 'loop-backreference', 'optional-conditional', 'loop-captures', 'unset-backreference', 'duplicate-name'],
+  ['strasse', 'if', 'js', '/strasse/iu', 'full-case'],
+  ['(?:foo){e<=1}', '', 'js', null, 'fuzzy'],
+  ['\\L<w>', '', 'js', null, 'named-list'],
+  ['a', 'r', 'js', null, 'regex-flag'],
+  ['a', 'p', 'pcre2', null, 'regex-flag'],
+  ['a(?a)\\w', '', 'js', null, 'leaking-flags'],
+  ['(?|(?<a>x)|(?<b>y))', '', 'pcre2', null, 'branch-reset'],
+  ['(?|(a)(b)|(c))(d)', '', 'pcre2', '/(?|(a)(b)|(c))(d)/u'],
+  ['(?(DEFINE)(?<b>\\d+))(?&b)-(?&b)', 'a', 'js', '/(?<b>\\d+){0}\\d+-\\d+/u', 'call-written-out'],
+  ['\\((?:[^()]++|(?R))*\\)', '', 'pcre2', '/(*NO_AUTO_POSSESS)\\((?:[^()]++|(?R))*\\)/u', 'empty-loops', 'auto-possess'],
+  ['\\mcat\\M', 'a', 'js', '/(?<!\\w)(?=\\w)cat(?<=\\w)(?!\\w)/u'],
+  ['(?<=a+)b', '', 'js', '/(?<=a+)b/u'],
+  ['\\N{DIGIT ONE}', '', 'js', null, 'named-character'],
+  ['a\\Kb', '', 'pcre2', '/a\\Kb/u'],
+  ['\\Ga', '', 'js', '/a/uy'],
+  ['(a\\1)', 'V', 'js', '/(a(?!))/u', 'forward-reference'],
+  ['a{,3}', '', 'js', '/a{0,3}/u'],
+  ['a b {2} # c', 'x', 'js', '/ab{2}/u', 'verbose'],
+  ['(?&a)(?<a>x)', '', 'js', '/x(?<a>x)/u', 'call-written-out'],
+  ['x*+x', '', 'js', '/(?=(x*))\\1x/u', 'extra-groups'],
+  ['[^\\d\\D]', '', 'js', null, 'opposite-items'],
+  ['[a-z&&[^aeiou]]', 'iV', 'js', '/[B-DF-HJ-NP-TV-Zb-df-hj-np-tv-z\u017F\u212A]/u', 'set-operations'],
+  ['[[:alpha:]--[a-z]]', 'iV', 'js', null, 'set-case', 'full-case', 'set-operations'],
+  ['x|\\p{Greek}', 'i', 'js', '/[Xx]|\\p{Script=Greek}/u', 'property-case', 'spelled-out-case'],
+  ['[x\\p{Greek}]', 'i', 'pcre2', '/[x\u00B5\\x{345}\\p{sc:Greek}]/iu'],
+  ['(?i:x)|[^ab]', '', 'js', '/[Xx]|[^ab]/u', 'scoped-case', 'spelled-out-case'],
+  ['(?<=\\1(b))c', '', 'js', '/(?<=\\1(b))c/u'],
+  ['(?<=(b)\\1)c', '', 'js', '/(?<=(b)\\1)c/u', 'unset-backreference'],
+  ['(?<=(?=\\1)(b))c', '', 'js', null, 'forward-reference', 'forward-reference'],
+  ['(?(DEFINE)a|b)', '', 'js', null, 'define'],
+  ['(?<=(a)(?1))b', '', 'pcre2', null, 'recursion', 'recursion'],
+  ['(?:a\\K)+b', '', 'pcre2', null, 'reset-start'],
+  ['(?a:\\h)', '', 'js', null, 'scoped-ascii'],
+];
+
+for (const [pattern, flags, to, code, ...codes] of fromModule)
+  test(`pyregex /${pattern}/${flags} to ${to}`, () => {
+    const r = convert(pattern, { from: 'pyregex', to, flags });
+    assert.equal(r.code, code);
+    assert.deepEqual(r.notes.map((n) => n.code), codes);
+    assert.equal(r.pattern === null, r.notes.some((n) => n.kind === 'cannot'));
+    for (const n of r.notes) if (n.kind === 'differs' && n.code !== 'duplicate-name') assert.ok(n.example, `${n.code} has no example`);
+  });
+
+test('pyregex: groups with one name keep the number of the module in replacement strings', () => {
+  const to = (replacement: string) => convert('(?|(a)|(b))(?<n>c)', { from: 'pyregex', to: 'pcre2', replacement }).replacement;
+  assert.equal(to('\\2\\g<n>\\1$'), '${2}${2}${1}$$');
+  assert.throws(() => to('\\3'), RegexSyntaxError);
+});
+
+test('pyregex: flags that undo each other are an error, and reading always ends', () => {
+  for (const p of ['(?a)(?u)a', '(?u)(?a)a', '(?V1)(?V0)a']) assert.throws(() => parse(p, '', 'pyregex'), RegexSyntaxError, p);
+  assert.throws(() => parse('(?u)a', 'a', 'pyregex'), RegexSyntaxError);
+  assert.throws(() => parse('(?|(a)|(b))(?1)', '', 'pyregex'), /more than once/);
+  assert.throws(() => parse('foo{id}', '', 'pyregex'), /fuzzy limit/);
+});
+
+test('pyregex: on the command line, in both directions', () => {
   for (const name of ['pyregex', 'regex', 'python-regex']) {
     const r = cli(['-f', 'js', '-t', name, '--no-check', 'a+', '--text', 'caat', '--replace', '<$&>']);
     assert.equal(r.status, 0);
     assert.match(r.stdout, /^regex\.compile\(r"a\+"\)\nReplacement: <\\g<0>>\n/);
-    assert.match(r.stdout, /"aa"@1\nPython regex matches are not simulated\. Run the converted pattern in Python/);
+    assert.match(r.stdout, /JavaScript matches \(simulated\): "aa"@1\nPython regex matches \(simulated\): "aa"@1\n/);
+    const back = cli(['-f', name, '-t', 'js', '--no-check', '[[a-z]--[aeiou]]+', '--flags', 'V', '--text', 'why me']);
+    assert.equal(back.status, 0);
+    assert.match(back.stdout, /^\/\[b-df-hj-np-tv-z\]\+\/u\n/);
+    assert.match(back.stdout, /Python regex matches \(simulated\): "why"@0 "m"@4\n/);
   }
   const batch = cli(['-f', 'js', '-t', 'pyregex', '--no-check', '-b', '-'], '/\\p{L}+/u\n');
   assert.match(batch.stdout, /^line +result +Python regex\n1 +converted +regex\.compile\(r"\\p\{L\}\+"\)/);
   assert.equal(batch.status, 0);
+  // Full case folding is the one thing the simulator leaves out. It says so and does not show a guess.
+  assert.match(cli(['-f', 'pyregex', '-t', 'js', '--no-check', 'ß', '--flags', 'if', '--text', 'ss']).stdout, /Python regex matches: not known\./);
+});
+
+// --- Rules that random tests brought to light ---
+
+test('a property and the i flag: each engine has its own idea of the other cases', () => {
+  const to = (pattern: string, from: Flavour, target: Target) => convert(pattern, { from, to: target, flags: 'iu' }).pattern;
+  // In JavaScript the micro sign matches \p{sc=Greek}, because its other case is a Greek letter. In PCRE2 and Java it does not.
+  assert.equal(to('\\p{sc=Greek}', 'js', 'pcre2'), '[\\p{sc:Greek}\u00B5\\x{345}]');
+  assert.equal(to('[x\\p{IsGreek}]', 'java', 'js'), '[Xx\\p{Script=Greek}]');
+  assert.equal(to('\\p{sc=Cyrillic}', 'js', 'pcre2'), '\\p{sc:Cyrillic}');
+});
+
+test('java: a repeated group that matches nothing', () => {
+  const notes = (p: string) => convert(p, { from: 'java', to: 'python' }).notes.filter((n) => n.code === 'empty-loops').length;
+  assert.deepEqual(['()*a', '(\\b)*a', '()?a', '(a)*b', '(?:(^))*a'].map(notes), [1, 1, 0, 0, 0]);
+  const groups = (p: string, s: string) => simulate(parse(p, '', 'java'), s);
+  assert.deepEqual(groups('()*a', 'a'), [[[0, 1], null]]);
+  assert.deepEqual(groups('(a\\R)+\\n', 'a\r\n'), []);
+  assert.deepEqual(groups('(a\\R)?\\n', 'a\r\n'), [[[0, 3], [0, 2]]]);
+});
+
+test('java: an emoji only helps the lookbehinds in front of it', () => {
+  const half = (p: string) => convert(p, { from: 'java', to: 'js' }).notes.some((n) => n.code === 'half-characters');
+  assert.deepEqual(['(?<=x.)b', '\u{1F600}?(?<=x.)b', '(?<=x.)b|\u{1F600}'].map(half), [true, true, false]);
+});
+
+test('python: no pattern starts with (?u:\\d), which Python would not find', () => {
+  const r = convert('[\\p{Nd}]\\D\\u2028k+', { from: 'js', to: 'python', flags: 'v' });
+  assert.match(r.pattern!, /^\\d\[/);
+  assert.equal(r.flags, '');
 });
