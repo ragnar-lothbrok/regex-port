@@ -1,7 +1,7 @@
 /** Compares conversions with the real engines: Node, Python re, PCRE2 and, when they are installed, Java and Python's regex module. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type Conversion, type Flavour, type Target, convert } from '../src/index.ts';
+import { type Conversion, type Flavour, type Target, convert, parse } from '../src/index.ts';
 import type { EscKind, EscMode, Fold, SetItem } from '../src/ast.ts';
 import { itemMatches, variants } from '../src/charset.ts';
 import { align } from '../src/witness.ts';
@@ -67,11 +67,50 @@ test('character lists and case folding match the engines for every code point', 
   t.diagnostic(`${every.length} code points, ${cased.length} cased characters`);
 });
 
+test('java: class names and case rules match the engine for every code point', { skip: !hasJava() }, (t) => {
+  const every: string[] = [];
+  for (let c = 0; c <= 0x10ffff; c++) if (c < 0xd800 || c > 0xdfff) every.push(String.fromCodePoint(c));
+  const input = every.join('');
+  const offsets: number[] = [];
+  every.reduce((at, c, i) => ((offsets[i] = at), at + c.length), 0);
+  const posix = ['Lower', 'Upper', 'ASCII', 'Alpha', 'Digit', 'Alnum', 'Punct', 'Graph', 'Print', 'Blank', 'Cntrl', 'XDigit', 'Space'].map((n) => `\\p{${n}}`);
+  const named = ['IsAlphabetic', 'IsLetter', 'IsIdeographic', 'IsLowercase', 'IsUppercase', 'IsTitlecase', 'IsWhite_Space', 'IsControl', 'IsPunctuation', 'IsHex_Digit', 'IsAssigned', 'IsNoncharacter_Code_Point', 'IsDigit', 'IsAlnum', 'IsBlank', 'IsGraph', 'IsPrint', 'IsWord', 'IsJoin_Control', 'javaLowerCase', 'javaUpperCase', 'javaAlphabetic', 'javaIdeographic', 'javaTitleCase', 'javaDigit', 'javaDefined', 'javaLetter', 'javaLetterOrDigit', 'javaSpaceChar', 'javaISOControl', 'javaWhitespace', 'LD', 'L1', 'all', 'LC', 'C', 'L', 'gc=M'].map((n) => `\\p{${n}}`);
+  const list = [...[...posix, ...named, '\\h', '\\V', '.'].map((p) => [p, ''] as const), ...[...posix, '\\w', '\\d', '\\s', '\\W'].map((p) => [p, 'U'] as const), ['.', 'd'] as const];
+  const res = run([['\\p{Cn}', ''] as const, ...list].map(([p, flags]) => ({ flavour: 'java' as const, pattern: `(?:${p})+`, flags, input })));
+  const hits = res.map((r) => {
+    const h = new Uint8Array(input.length);
+    for (const m of r.matches!) h.fill(1, ...m[0]!);
+    return h;
+  });
+  list.forEach(([p, flags], i) => {
+    const n = parse(p, flags, 'java').node;
+    const wrong = every.filter((c, k) => {
+      if (hits[0]![offsets[k]!]) return false; // not assigned in this Java's Unicode version
+      const cp = c.codePointAt(0)!;
+      return (n.t === 'set' ? n.items.some((it) => itemMatches(it, cp)) !== n.neg : cp !== 10) !== (hits[i + 1]![offsets[k]!] === 1);
+    });
+    // Unicode changes a few existing characters from version to version.
+    assert.ok(wrong.length <= 60 && wrong.every((c) => c > '\u02ff'), `${p} ${flags}: ${wrong.length} wrong, such as ${wrong.slice(0, 5)}`);
+  });
+
+  const known = every.filter((_, k) => !hits[0]![offsets[k]!]);
+  const cased = known.filter((c) => c.toLowerCase() !== c || c.toUpperCase() !== c);
+  const all = cased.join('');
+  const out = run(cased.map((c) => ({ flavour: 'java' as const, pattern: c, flags: 'iu', input: all })));
+  const wrong = cased.filter((c, i) => {
+    const got = out[i]!.matches!.map((m) => all.slice(...m[0]!)).sort().join('');
+    const want = c === 'ß' ? ['ß'] : variants(c.codePointAt(0)!, 'java').map((x) => String.fromCodePoint(x)).filter((x) => cased.includes(x));
+    return got !== want.sort().join('');
+  });
+  assert.deepEqual(wrong, [], 'case rules with iu');
+  t.diagnostic(`${list.length} classes and ${cased.length} cased characters`);
+});
+
 test('corpus: no silent difference in any direction', (t) => {
   const v = versions();
   // Script lists change between Unicode versions, so compare them only on engines as new as Node.
   const current = [v.pcre2Unicode!, ...(v.javaUnicode ? [v.javaUnicode] : []), ...(v.pyregexUnicode ? [v.pyregexUnicode] : [])].every((u) => Number(u.split('.')[0]) >= Number(v.nodeUnicode!.split('.')[0]));
-  const { failures, stats } = check(corpus.filter((c) => current || !/Greek/.test(c.pattern)), 12, 1);
+  const { failures, stats } = check(corpus.filter((c) => c.from !== 'java' || hasJava()).filter((c) => current || !/Greek/.test(c.pattern)), 12, 1);
   t.diagnostic(`${corpus.length} corpus patterns: ${JSON.stringify(stats)}`);
   assert.equal(failures.length, 0, report(failures));
 });
@@ -96,6 +135,7 @@ test('every example shown to the user really shows a difference', (t) => {
   let needed = 0;
   for (const c of corpus)
     for (const to of TARGETS) {
+      if (c.from === 'java' && !hasJava()) continue;
       if (to === c.from) continue;
       let r: Conversion;
       try {
@@ -136,6 +176,7 @@ test('replacement strings give the same output', () => {
   const blocked: string[] = [];
   for (const c of replacements)
     for (const to of TARGETS) {
+      if (c.from === 'java' && !hasJava()) continue;
       if (to === c.from) continue;
       const r = convert(c.pattern, { ...c, to });
       if (r.replacement === null || r.pattern === null) {

@@ -10,7 +10,7 @@
 .tabs { display: flex; align-items: end; gap: var(--s3); color: var(--cover-ink); }
 .tabs > span { font: italic 700 var(--t-body)/1 var(--serif); padding-bottom: var(--s3); white-space: nowrap; }
 #examples { display: flex; flex-wrap: wrap; gap: var(--s1) 3px; min-width: 0; }
-#examples button { min-height: 36px; padding: 0 11px; border: 0; border-radius: 5px 5px 0 0; background: var(--tab); color: var(--ink); font-size: var(--t-small); white-space: nowrap; }
+#examples button { min-height: 36px; padding: 0 8px; border: 0; border-radius: 5px 5px 0 0; background: var(--tab); color: var(--ink); font-size: var(--t-small); white-space: nowrap; }
 #examples button:hover { background: var(--page); }
 #examples button[aria-pressed="true"] { background: var(--page); font-weight: 700; box-shadow: inset 0 4px 0 var(--differs); }
 

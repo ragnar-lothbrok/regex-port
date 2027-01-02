@@ -106,6 +106,7 @@ const simpleLower = (cp: number): number => {
 let lowMap: Map<number, number[]> | null = null;
 let legacyMap: Map<number, number[]> | null = null;
 let uniMap: Map<number, number[]> | null = null;
+let javaMap: Map<number, number[]> | null = null;
 
 const groupBy = (cps: Iterable<number>, key: (cp: number) => number): Map<number, number[]> => {
   const groups = new Map<number, number[]>();
@@ -167,6 +168,21 @@ export const variants = (cp: number, fold: Fold): readonly number[] => {
     lowMap ??= groupBy(Array.from({ length: 0x1f000 }, (_, i) => i).filter((c) => c < 0xd800 || c > 0xdfff), (c) => (c === 0x130 ? 0x69 : simpleLower(c)));
     return lowMap.get(cp) ?? [cp];
   }
+  if (fold === 'java') {
+    // Character.toLowerCase(Character.toUpperCase(c)), one character at a time.
+    javaMap ??= (() => {
+      const cased = casedCodePoints();
+      const upper = new Map(cased.flatMap((c): [number, number][] => (simpleLower(c) !== c ? [[simpleLower(c), c]] : [])));
+      const up = (c: number): number => {
+        const s = str(c).toUpperCase();
+        const first = s.codePointAt(0)!;
+        // A longer upper case has no single-character form, except in Greek, where one letter has both marks.
+        return s.length === str(first).length ? first : s.length > 1 && (c & 0xff00) === 0x1f00 ? (upper.get(c) ?? c) : c;
+      };
+      return groupBy(cased, (c) => (up(c) === 0x130 ? 0x69 : simpleLower(up(c))));
+    })();
+    return javaMap.get(cp) ?? [cp];
+  }
   if (fold === 'py' && TURKISH_I.includes(cp)) return TURKISH_I;
   // The regex module pairs dotted capital I with i and dotless i with I, but not all four with each other.
   if (fold === 'pyregex' && TURKISH_I.includes(cp)) return { 0x49: [0x49, 0x69, 0x131], 0x69: [0x49, 0x69, 0x130], 0x130: [0x69, 0x130], 0x131: [0x49, 0x131] }[cp]!;
@@ -193,7 +209,7 @@ export const closeOver = (ranges: Range[], fold: Fold): Range[] => {
     return normalise([...base, ...extra]);
   }
   variants(0x100, fold); // make sure the map is built
-  const map = fold === 'js' ? legacyMap! : uniMap!;
+  const map = fold === 'js' ? legacyMap! : fold === 'java' ? javaMap! : uniMap!;
   const extra: Range[] = [];
   for (const [cp, group] of map) if (inRanges(base, cp)) for (const v of group) extra.push([v, v]);
   for (const cp of [0x49, 0x69, 0x4b, 0x6b, 0x53, 0x73, 0x130, 0x131, 0x17f, 0x212a])

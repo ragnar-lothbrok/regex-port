@@ -76,8 +76,8 @@
 
   <h2>Main features</h2>
   <ul>
-    <li>Conversion in all six directions between JavaScript, Python <code>re</code> and PCRE2.</li>
-    <li>Conversion from any of the three to Java, and to Python's third-party <code>regex</code> module. These two can be written but not read.</li>
+    <li>Conversion in every direction between JavaScript, Python <code>re</code>, PCRE2 and Java.</li>
+    <li>Conversion from any of the four to Python's third-party <code>regex</code> module. That one can be written but not read.</li>
     <li>Flags are translated too, and the result is printed ready to paste: a JavaScript literal, a <code>re.compile(...)</code> or <code>regex.compile(...)</code> call, a delimited PCRE2 pattern or a Java <code>Pattern.compile(...)</code> call.</li>
     <li>Set operations of JavaScript's <code>v</code> flag, such as <code>[\p{L}--[a-z]]</code>, are written out for engines that have none.</li>
     <li>Calls to a group, such as <code>(?&amp;name)</code> with <code>(?(DEFINE)...)</code> in PCRE2, are written out for engines that cannot call a group.</li>
@@ -109,10 +109,10 @@
   <p>The architecture diagram, the main flows and the data model are in the <a href="https://github.com/ragnar-lothbrok/regex-port#architecture-and-design">Architecture and design</a> section of the README.</p>
 
   <h2>What is simulated</h2>
-  <p>JavaScript matches on the web page come from your browser's own engine. Python and PCRE2 matches, on the page and from <code>--text</code> on the command line, come from the simulator and not from those engines. Java matches are not simulated or run at all: for Java you get the converted pattern and the notes. The project's tests run every pattern of the test corpus on real Python and real PCRE2 and compare the simulator with them.</p>
+  <p>JavaScript matches on the web page come from your browser's own engine. Python, PCRE2 and Java matches, on the page and from <code>--text</code> on the command line, come from the simulator and not from those engines. Matches of the <code>regex</code> module are not simulated or run at all: you get the converted pattern and the notes. The project's tests run every pattern of the test corpus on real Python, PCRE2 and Java and compare the simulator with them.</p>
 
   <h2>How it is tested</h2>
-  <p>The tests run patterns on Node, on Python and on the PCRE2 library, before and after conversion, and compare every match position and every group. When a JDK is installed, the Java output is run on Java in the same way, and so is the output for the <code>regex</code> module when that is installed. A test fails if a result differs and the conversion did not say so. Details are in the <a href="https://github.com/ragnar-lothbrok/regex-port#how-it-is-tested">README</a>.</p>
+  <p>The tests run patterns on Node, on Python and on the PCRE2 library, before and after conversion, and compare every match position and every group. When a JDK is installed, Java patterns and Java output are run on Java in the same way, and so is the output for the <code>regex</code> module when that is installed. A test fails if a result differs and the conversion did not say so. Details are in the <a href="https://github.com/ragnar-lothbrok/regex-port#how-it-is-tested">README</a>.</p>
 
   <h2>Limits</h2>
   <p>Some things are refused with a reason: PCRE2 recursion towards anything but Python's <code>regex</code> module, case properties such as <code>\p{Lu}</code> together with the <code>i</code> flag, and a few more. The list is in the <a href="https://github.com/ragnar-lothbrok/regex-port#known-limits">README</a>. To step through a match, use a debugger such as regex101.</p>

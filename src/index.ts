@@ -11,7 +11,7 @@ export { NotSimulated, RegexSyntaxError, StepLimit, flavourName, simulate };
 
 export type Options = {
   from: Flavour;
-  /** Any source flavour, or 'java' or 'pyregex' (Python's third-party regex module), which can be written but not read. */
+  /** Any source flavour, or 'pyregex' (Python's third-party regex module), which can be written but not read. */
   to: Target;
   flags?: string;
   /** A replacement string in the source flavour, to convert along with the pattern. */
@@ -57,7 +57,7 @@ const pcreCode = (pattern: string, flags: string): string => {
 };
 
 const javaCode = (pattern: string, flags: string): string => {
-  const names: Record<string, string> = { i: 'Pattern.CASE_INSENSITIVE', m: 'Pattern.MULTILINE', s: 'Pattern.DOTALL', d: 'Pattern.UNIX_LINES' };
+  const names: Record<string, string> = { i: 'Pattern.CASE_INSENSITIVE', u: 'Pattern.UNICODE_CASE', U: 'Pattern.UNICODE_CHARACTER_CLASS', m: 'Pattern.MULTILINE', s: 'Pattern.DOTALL', x: 'Pattern.COMMENTS', d: 'Pattern.UNIX_LINES' };
   const fl = [...flags].map((f) => names[f]).filter(Boolean).join(' | ');
   // The marker the generator adds is U+10000. Written as an escape it survives any source file encoding and font.
   const text = pattern.replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\u{10000}/gu, '\\uD800\\uDC00');

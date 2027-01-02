@@ -2,6 +2,7 @@
 import { groupBodies } from './analyse.ts';
 import { type Node, type Parsed } from './ast.ts';
 import { itemMatches, variants } from './charset.ts';
+import { staleGroups } from './generate.ts';
 import { type Match, simulate } from './simulate.ts';
 
 /** Small deterministic random generator, so results are repeatable. */
@@ -90,6 +91,8 @@ export const sample = (root: Node, rnd: () => number): string => {
 export const align = (matches: Match[], groups: number[]): Match[] => matches.map((m) => groups.map((g) => m[g] ?? null));
 
 export const findWitness = (source: Parsed, target: Parsed, groups: number[]): { input: string; source: Match[]; target: Match[] } | null => {
+  // The simulator does not know what Java leaves in such a group.
+  if ([source, target].some((p) => p.flavour === 'java' && staleGroups(p.node).length > 0)) return null;
   const rnd = random(7);
   let best: { input: string; source: Match[]; target: Match[] } | null = null;
   const started = Date.now();

@@ -1,4 +1,4 @@
-/** Translates replacement strings: "$1" in JavaScript, "\1" in Python, "${1}" in PCRE2. */
+/** Translates replacement strings: "$1" in JavaScript, "\1" in Python, "${1}" in PCRE2, "$1" with \\ in Java. */
 import { type Flavour, type Parsed, RegexSyntaxError, type Target, eitherOr } from './ast.ts';
 import { type Draft, flavourName } from './generate.ts';
 
@@ -79,6 +79,15 @@ export const parseReplacement = (src: string, flavour: Flavour, parsed: Parsed):
         else if (/[a-zA-Z]/.test(c)) throw new RegexSyntaxError(`Unknown escape \\${c} in the replacement`, at);
         else text(`\\${c}`);
       } else throw new RegexSyntaxError('The replacement ends with a backslash', at);
+    } else if (flavour === 'java') {
+      if ((m = take(/^[^$\\]+/))) text(m[0]);
+      else if ((m = take(/^\\([\s\S])/u))) text(m[1]!);
+      else if ((m = take(/^\$\{([A-Za-z][A-Za-z0-9]*)\}/))) named(m[1]!, at);
+      else if ((m = take(/^\$(\d)/))) {
+        let n = Number(m[1]); // further digits count only while there is such a group
+        while (/\d/.test(src[i] ?? '') && n * 10 + Number(src[i]) <= total) n = n * 10 + Number(src[i++]);
+        group(n, at);
+      } else throw new RegexSyntaxError(src[at] === '$' ? 'In a Java replacement "$" must be followed by a group number or a name in {}; write \\$ for the character' : 'The replacement ends with a backslash', at);
     } else {
       if ((m = take(/^[^$]+/))) text(m[0]);
       else if (take(/^\$\$/)) text('$');

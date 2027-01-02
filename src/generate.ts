@@ -189,7 +189,7 @@ class Generator {
       if (this.rx) text = splitOpposites(text);
       if (this.rx && this.parsed.sticky) {
         this.safe('sticky', `The regex module has no sticky flag. \\G at the start pins every match to the place where the search starts, which is the same thing.`);
-        if (nullable(this.parsed.node))
+        if (this.src !== 'java' && nullable(this.parsed.node))
           this.note('differs', 'sticky-empty', `Only when you look for all matches: after an empty match, ${NAMES[this.src]} moves on one character and tries again, while a pattern that starts with \\G stops there. The first match is not affected.`, { pattern: 'a?', flags: this.src === 'js' ? 'uy' : 'uA', input: 'b' });
         text = `\\G${top.prec === 'alt' ? `(?:${text})` : text}`;
       }
@@ -205,8 +205,8 @@ class Generator {
     } else {
       if (this.cfg.wide) flags += 'u';
       else text = `(*UTF)${text}`;
-      if (some(this.parsed.node, (n) => (n.t === 'atomic' && nullable(n.body)) || (n.t === 'quant' && n.kind === 'possessive' && n.min === 0 && !['char', 'set', 'dot'].includes(n.body.t)))) {
-        this.safe('auto-possess', 'PCRE2 (seen in 10.49) can miss matches when an optional atomic or possessive group follows a repeat. (*NO_AUTO_POSSESS) switches off the optimisation that causes it.');
+      if (some(this.parsed.node, (n) => (n.t === 'atomic' && nullable(n.body)) || (n.t === 'quant' && n.kind === 'possessive' && n.min === 0 && !['char', 'set', 'dot'].includes(n.body.t)) || (!this.cfg.wide && n.t === 'quant' && n.body.t === 'set' && n.body.items.some((x) => x.t === 'esc' && 'hv'.includes(x.k))))) {
+        this.safe('auto-possess', 'PCRE2 (seen in 10.49) can miss matches when an optional atomic or possessive group follows a repeat, or when \\h or \\v is repeated without Unicode mode. (*NO_AUTO_POSSESS) switches off the optimisation that causes it.');
         text = `(*NO_AUTO_POSSESS)${text}`;
       }
       if (this.parsed.shared.size) flags += 'J';
@@ -294,7 +294,7 @@ class Generator {
     switch (n.t) {
       case 'empty': return this.leaf('', null, 'seq');
       case 'never':
-        this.safe('empty-class', '[] never matches in JavaScript but is a syntax error or something else elsewhere. It was written as (?!), which also never matches.');
+        if (this.src === 'js') this.safe('empty-class', '[] never matches in JavaScript but is a syntax error or something else elsewhere. It was written as (?!), which also never matches.');
         return this.leaf('(?!)');
       case 'char': return this.char(n.cp, n.i);
       case 'set': return this.set(n.items, n.neg, n.i);
@@ -326,6 +326,7 @@ class Generator {
       case 'alt': {
         if (n.reset) return this.branchReset(n, follow, set);
         const { outs, need } = this.agree(n.items.map((x) => this.gen(x, follow, set)), false);
+        if (this.rx) opposites(n.items).forEach((k) => (outs[k] = this.leaf(`(?=${outs[k]!.text})(?s:.)`, outs[k]!.need, 'seq')));
         return { text: outs.map((o) => o.text).join('|'), prec: 'alt', need };
       }
       case 'seq': {
@@ -344,7 +345,7 @@ class Generator {
   }
 
   foldNote(differs: number, base: number, viaRef = false): void {
-    const f = this.src === 'js' && this.parsed.unit === 'codepoint' ? 'iu' : this.src === 'pcre2' && this.parsed.unit === 'codepoint' ? 'iu' : 'i';
+    const f = this.src === 'java' ? (this.srcFold === 'java' ? 'iu' : 'i') : this.src === 'js' && this.parsed.unit === 'codepoint' ? 'iu' : this.src === 'pcre2' && this.parsed.unit === 'codepoint' ? 'iu' : 'i';
     const inSource = variants(base, this.srcFold!).includes(differs);
     this.note(
       'differs',
@@ -728,6 +729,10 @@ class Generator {
   beside: { before: Node | undefined; after: Node | undefined } | null = null;
 
   wordb(neg: boolean, mode: EscMode): Out {
+    if (mode === 'java') {
+      this.note('differs', 'java-word-boundary', 'Java counts an accent mark that is a character of its own as part of the word before it, and before Java 19 \\b also counted letters outside ASCII. Here \\b knows only ASCII letters, digits and "_". Text in plain ASCII is not affected.', { pattern: 'a\\b', flags: '', input: 'a\u0301' });
+      mode = 'ascii';
+    }
     const it = { t: 'esc' as const, k: 'w' as const, mode, neg: false };
     const beside = this.beside;
     this.beside = null;
@@ -860,8 +865,8 @@ class Generator {
       this.note('differs', 'loop-backreference', 'Older versions of the regex module (seen in 2026.9.29, gone in 2027.1.1) take a shortcut when a group in a loop is used by a backreference. When the loop can split the text in more than one way, they can miss a match or report a shorter one.', { pattern: '(\\w+)*\\1', flags: u, input: 'abccccd' });
     if (this.rx && n.min === 0 && some(n.body, (x) => x.t === 'cond'))
       this.note('differs', 'optional-conditional', 'Older versions of the regex module (seen in 2026.9.29, gone in 2027.1.1) remember that an optional conditional did not match, even after the group it asks about has changed. They can then miss a match.', { pattern: '()??cc1(?(1)#|c)?1', flags: u, input: 'cc1#1' });
-    if (this.java && n.max > 1 && nullable(n.body) && len(n.body).max > 0)
-      this.note('differs', 'empty-loops', `The part being repeated can match an empty string. Java leaves the loop as soon as one pass matches nothing, even when more passes are required, while ${NAMES[this.src]} carries on. Matches or groups can differ.`, { pattern: '(?:a|^){2}b', flags: u, input: 'ab' });
+    if ((this.java || this.src === 'java') && n.max > 1 && nullable(n.body) && len(n.body).max > 0)
+      this.note('differs', 'empty-loops', `The part being repeated can match an empty string. Java leaves the loop as soon as one pass matches nothing, even when more passes are required, while ${NAMES[this.java ? this.src : this.target]} carries on. Matches or groups can differ.`, { pattern: '(?:a|^){2}b', flags: u, input: 'ab' });
     if (!this.crossJs) {
       if (n.max > 1 && mayPreferEmpty(n.body) && !(this.rx && this.src === 'python')) // re and regex agree here
         this.note('differs', 'empty-loops', `The part being repeated can match an empty string. ${NAMES[this.src]} and ${NAMES[this.target]} stop such loops at different moments, so matches or groups can differ.`, { pattern: '(|1){0,2}-', flags: u, input: '1-' });
@@ -997,17 +1002,26 @@ class Generator {
           : `Without UTF mode, PCRE2 works on bytes, so ${byR ? '\\R matches half of "Å"' : '"." matches half of "é"'}. ${NAMES[this.target]} sees whole characters. If you add u to the source pattern, both agree.`,
         { pattern: byR ? '\\R' : '.', flags: '', input: parsed.unit === 'utf16' ? '😀' : byR ? 'Å' : 'é' },
       );
-    if ((this.src === 'js') !== this.steps && mayPreferEmpty(parsed.node))
-      this.note('differs', 'empty-matches', `Only when you look for all matches: after an empty match, ${this.src === 'js' ? 'JavaScript' : NAMES[this.target]} moves on one character, while ${this.src === 'js' ? NAMES[this.target] : NAMES[this.src]} first tries for a longer match at the same place. The first match is not affected by this.`, { pattern: '|a', flags: this.src === 'pcre2' ? 'u' : '', input: 'a' });
-    if (this.java && parsed.unit !== 'utf16' && nullable(parsed.node))
-      this.note('differs', 'empty-in-pair', 'Only when you look for all matches: after an empty match Java moves on by half of a character outside the Basic Multilingual Plane, such as an emoji, so it can report an empty match in the middle of one. Other text is not affected.', { pattern: 'a?', flags: this.src === 'python' ? '' : 'u', input: '\u{1F600}' });
-    if (this.java) {
+    const other = NAMES[this.java ? this.src : this.target]; // in notes about Java
+    const fromJava = this.src === 'java';
+    if ((this.src === 'js' || fromJava) !== this.steps && mayPreferEmpty(parsed.node))
+      this.note('differs', 'empty-matches', `Only when you look for all matches: after an empty match, ${NAMES[this.steps ? this.target : this.src]} moves on one character, while ${NAMES[this.steps ? this.src : this.target]} first tries for a longer match at the same place. The first match is not affected by this.`, { pattern: '|a', flags: this.src === 'pcre2' ? 'u' : '', input: 'a' });
+    if ((this.java || fromJava) && parsed.unit !== 'utf16' && nullable(parsed.node))
+      this.note('differs', 'empty-in-pair', 'Only when you look for all matches: after an empty match Java moves on by half of a character outside the Basic Multilingual Plane, such as an emoji, so it can report an empty match in the middle of one. Other text is not affected.', { pattern: 'a?', flags: this.src === 'python' || fromJava ? '' : 'u', input: '\u{1F600}' });
+    if (this.java || fromJava) {
       const stale = staleGroups(parsed.node);
       if (stale.length)
-        this.note('differs', 'stale-groups', `Java does not always clear a group when it backs out of an attempt. That can happen to a group inside an atomic group, a possessive repeat, a lookaround or a repeated group: here, group ${stale.join(', ')}. Java may then report text for it that ${NAMES[this.src]} does not. A backreference to such a group can change the match as well.`, { pattern: '(?=(b))c|K', flags: this.src === 'pcre2' ? 'u' : '', input: 'bK' });
+        this.note('differs', 'stale-groups', `Java does not always clear a group when it backs out of an attempt. That can happen to a group inside an atomic group, a possessive repeat, a lookaround or a repeated group: here, group ${stale.join(', ')}. Java may then report text for it that ${other} does not. A backreference to such a group can change the match as well.`, { pattern: '(?=(b))c|K', flags: this.src === 'pcre2' ? 'u' : '', input: 'bK' });
     }
+    if (fromJava && !some(parsed.node, (n) => n.t === 'char' && n.cp > 0xffff)) {
+      const behind = some(parsed.node, (n) => n.t === 'look' && !n.ahead && !astralSafe(n.body));
+      if (behind || (startsWithDot(parsed.node).dot && testsBefore(parsed.node)))
+        this.note('differs', 'half-characters', `Java reads text in halves of an emoji (UTF-16 units) unless the pattern itself contains such a character. Here "." ${behind ? 'or a lookbehind' : ''} can then start in the middle of one. ${NAMES[this.target]} sees whole characters. Text without emoji is not affected.`.replace('  ', ' '), { pattern: '\\B.', flags: '', input: 'a\u{1F600}' });
+    }
+    if (fromJava && parsed.sticky && nullable(parsed.node) && !this.rx)
+      this.note('differs', 'sticky-empty', `Only when you look for all matches: a Java pattern that starts with \\G stops after an empty match, while ${NAMES[this.target]} moves on one character and tries again. The first match is not affected.`, { pattern: '\\Ga?', flags: '', input: 'b' });
     if (parsed.sticky && this.py)
-      this.note('differs', 'sticky', 'Python has no flag that pins the match to the start position. Call pattern.match(text, pos) instead of search(), and do not use finditer().', { pattern: 'a', flags: this.src === 'js' ? 'uy' : 'uA', input: 'ba' });
+      this.note('differs', 'sticky', 'Python has no flag that pins the match to the start position. Call pattern.match(text, pos) instead of search(), and do not use finditer().', fromJava ? { pattern: '\\Ga', flags: '', input: 'ba' } : { pattern: 'a', flags: this.src === 'js' ? 'uy' : 'uA', input: 'ba' });
     if (parsed.sticky && this.java)
       this.note('differs', 'sticky', 'Java has no flag that pins the match to the start position. Set matcher.region(pos, text.length()) and call lookingAt() instead of find().', { pattern: 'a', flags: this.src === 'js' ? 'uy' : 'uA', input: 'ba' });
   }
@@ -1028,7 +1042,7 @@ const samePlan = (a: { inline: string[]; raw: Range[]; apart: string[] }, b: typ
  * match such a character, or when it is one "anything but" class: the second half
  * of the pair then stands in for the whole character.
  */
-const astralSafe = (body: Node): boolean => {
+export const astralSafe = (body: Node): boolean => {
   const bmpItem = (x: SetItem) => (x.t === 'range' ? x.hi <= 0xffff : x.t === 'esc' ? !x.neg && (x.mode === 'ascii' || x.k === 'h' || x.k === 'v') : false);
   const one = body.t === 'group' ? body.body : body;
   if (one.t === 'dot' || (one.t === 'set' && one.neg && one.items.every(bmpItem) && !one.items.some((x) => x.t === 'range' && x.hi >= 0xd800 && x.lo <= 0xdfff))) return true;
@@ -1036,11 +1050,38 @@ const astralSafe = (body: Node): boolean => {
 };
 
 /**
+ * The regex module joins alternatives that are one character long, and stops with an internal error when
+ * that gives a set with an item and its opposite, as in \p{L}|\P{L}. Returns the later alternative of each such pair.
+ */
+const opposites = (branches: Node[]): number[] => {
+  const seen = new Set<string>();
+  return branches.flatMap((b, k) => {
+    if (b.t !== 'set') return [];
+    const keys = b.items.flatMap((it) => (it.t === 'prop' || it.t === 'esc' ? [[JSON.stringify({ ...it, neg: 0 }), it.neg !== b.neg] as const] : []));
+    const clash = keys.some(([key, neg]) => seen.has(`${key}${!neg}`));
+    for (const [key, neg] of keys) seen.add(`${key}${neg}`);
+    return clash ? [k] : [];
+  });
+};
+
+/** Is there a test of the surroundings, such as \b or a lookaround, before the first character of a match? */
+const testsBefore = (n: Node): boolean => {
+  if (n.t === 'look' || n.t === 'wordb') return true;
+  if (n.t === 'assert') return n.k !== 'bos'; // never true inside a character
+  if (n.t !== 'seq') return children(n).some(testsBefore);
+  for (const x of n.items) {
+    if (testsBefore(x)) return true;
+    if (len(x).min > 0) return false;
+  }
+  return false;
+};
+
+/**
  * Groups that java.util.regex may fill in on a path it later abandons, without clearing them again.
  * It does not restore groups after an atomic group, a possessive repeat, a lookaround or a repeated
  * group once the rest of the pattern fails. A group that every match sets is always overwritten.
  */
-const staleGroups = (root: Node): number[] => {
+export const staleGroups = (root: Node): number[] => {
   const always = alwaysSet(root);
   const out = new Set<number>();
   /**
@@ -1071,8 +1112,9 @@ const staleGroups = (root: Node): number[] => {
 const startsWithDot = (n: Node): { dot: boolean; empty: boolean } => {
   switch (n.t) {
     case 'char':
-    case 'set':
       return { dot: false, empty: false };
+    case 'set':
+      return { dot: n.dot === true, empty: false };
     case 'dot':
       return { dot: n.excl !== 'js', empty: false };
     case 'grapheme':

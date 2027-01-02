@@ -71,10 +71,10 @@ regex-port --from &lt;flavour&gt; --to &lt;flavour&gt; --batch &lt;file&gt;</cod
     <thead><tr><th>Option</th><th>Meaning</th></tr></thead>
     <tbody>
       <tr><td><code>-f</code>, <code>--from</code></td><td>Source flavour: <code>js</code>, <code>python</code> or <code>pcre2</code>. Required.</td></tr>
-      <tr><td><code>-t</code>, <code>--to</code></td><td>Target flavour: the same names, or <code>java</code> or <code>pyregex</code>. Required.</td></tr>
+      <tr><td><code>-t</code>, <code>--to</code></td><td>Target flavour: the same names, or <code>pyregex</code>. Required.</td></tr>
       <tr><td><code>-F</code>, <code>--flags</code></td><td>Flags of the source pattern, for example <code>im</code>.</td></tr>
       <tr><td><code>-r</code>, <code>--replace</code></td><td>A replacement string in the source flavour, converted along with the pattern.</td></tr>
-      <tr><td><code>-x</code>, <code>--text</code></td><td>Sample text. Prints the matches before and after, from the simulator. Java and <code>pyregex</code> matches are not simulated.</td></tr>
+      <tr><td><code>-x</code>, <code>--text</code></td><td>Sample text. Prints the matches before and after, from the simulator. Matches of <code>pyregex</code> are not simulated.</td></tr>
       <tr><td><code>-b</code>, <code>--batch</code></td><td>A file of patterns to convert in one run. See <a href="#batch">Many patterns at once</a>.</td></tr>
       <tr><td><code>--json</code></td><td>Print the whole result as JSON.</td></tr>
       <tr><td><code>--no-check</code></td><td>Skip the backtracking check.</td></tr>
@@ -84,7 +84,8 @@ regex-port --from &lt;flavour&gt; --to &lt;flavour&gt; --batch &lt;file&gt;</cod
   </div>
   <ul>
     <li>Other names for the flavours: <code>javascript</code> and <code>ecmascript</code> for <code>js</code>, <code>py</code> for <code>python</code>, <code>pcre</code> and <code>php</code> for <code>pcre2</code>.</li>
-    <li><code>java</code> and <code>pyregex</code> work with <code>--to</code> only, because the tool cannot read those patterns.</li>
+    <li>Java flags are the letters of its inline flags, <code>imsuxdU</code>. Give a Java pattern as the regex itself, <code>\d+</code>, not as it stands in a Java string.</li>
+    <li><code>pyregex</code> works with <code>--to</code> only, because the tool cannot read those patterns.</li>
     <li>For JavaScript and PCRE2 you can write <code>/pattern/flags</code> instead of using <code>--flags</code>. If you pass <code>--flags</code>, the slashes are read as part of the pattern.</li>
     <li>Use <code>-</code> as the pattern to read it from standard input. One newline at the end is dropped.</li>
     <li>If a pattern starts with a dash, put <code>--</code> before it.</li>
@@ -173,10 +174,23 @@ REWRITTEN SAFELY  \w and \b use a different list of letters in Python and Java. 
 REWRITTEN SAFELY  Java treats \r, U+0085, U+2028 and U+2029 as line ends too. This pattern uses only \n, which is what the UNIX_LINES flag (d) asks for.</code></pre>
   <ul>
     <li>The output is meant for Java 11 and newer, and is checked on Java 11, 17 and 21.</li>
-    <li>Java matches are not simulated. <code>--text</code> prints the source side only, no input for the whole pattern is searched for, and in JSON <code>matches.target</code> and <code>witness</code> are null. The notes and their small examples still apply.</li>
-    <li>The tool does not use Java's <code>UNICODE_CASE</code> or <code>UNICODE_CHARACTER_CLASS</code> flags, whose rules match none of the source languages. It writes lists out instead, so the result can be longer than a pattern written by hand.</li>
+    <li>The tool does not use Java's <code>UNICODE_CASE</code> or <code>UNICODE_CHARACTER_CLASS</code> flags, whose rules match none of the other languages. It writes lists out instead, so the result can be longer than a pattern written by hand.</li>
     <li>Some patterns end in <code>\uD800\uDC00{0}</code>, which is the character U+10000 followed by <code>{0}</code>. It matches nothing. Java works in UTF-16 units unless the pattern text holds a character outside the Basic Multilingual Plane, and this adds one.</li>
     <li>What Java cannot express is refused: conditionals, script extensions, binary properties that Java does not have, and lookbehinds without a maximum length or with a backreference inside.</li>
+  </ul>
+
+  <h2 id="from-java">Java as a source</h2>
+  <p><code>--from java</code> reads patterns by the rules of Java 21. Classes inside classes, <code>&amp;&amp;</code>, <code>\p{Alpha}</code>, <code>\p{IsGreek}</code> and <code>\p{javaLowerCase}</code> are translated, and Java's own list of line ends is written out.</p>
+<pre><code>node dist/cli.js --from java --to python '[a-z&amp;&amp;[^aeiou]]+'</code></pre>
+<pre id="from-java-example"><code>re.compile(r"[b-df-hj-np-tv-z]+")
+
+REWRITTEN SAFELY  Java allows classes inside classes and &amp;&amp; for what two of them have in common. The class was worked out and written in plain form.
+  [a-z&amp;&amp;[^aeiou]]+
+  ^^^^^^^^^^^^^^^^</code></pre>
+  <ul>
+    <li>If your text has only <code>\n</code> line ends, add the <code>d</code> flag to the Java pattern. The result is then shorter.</li>
+    <li>Refused with a reason: Unicode blocks such as <code>\p{InGreek}</code>, <code>\b{g}</code>, <code>\N{NAME}</code>, and lookbehinds with an open-ended repeat.</li>
+    <li>The full table is in the <a href="https://github.com/ragnar-lothbrok/regex-port#java-as-a-source">README</a>.</li>
   </ul>
 
   <h2 id="pyregex">Python's regex module as a target</h2>
@@ -189,7 +203,7 @@ REWRITTEN SAFELY  \s covers a slightly different list of characters in JavaScrip
         ^^</code></pre>
   <ul>
     <li>The output is checked on versions 2.5.148 and 2026.9.29 of the module.</li>
-    <li>As for Java, matches are not simulated: <code>--text</code> prints the source side only, and in JSON <code>matches.target</code> and <code>witness</code> are null.</li>
+    <li>Matches are not simulated: <code>--text</code> prints the source side only, and in JSON <code>matches.target</code> and <code>witness</code> are null.</li>
     <li>The module's own <code>\w</code>, <code>\b</code> and <code>\s</code> match none of the source languages. The tool writes lists out, or sets <code>regex.ASCII</code> where that means the same.</li>
     <li>A backreference to a group inside a loop, as in <code>(\w+)*\1</code>, gets a "behaves differently" note, because the module can miss a match there.</li>
   </ul>
@@ -302,7 +316,7 @@ REWRITTEN SAFELY  \s covers a slightly different list of characters in JavaScrip
       <tr><td><code>groups</code></td><td>array of numbers</td><td><code>groups[n]</code> is the number that source group <code>n</code> has in the converted pattern. They differ when helper groups were added.</td></tr>
       <tr><td><code>witness</code></td><td>object or null</td><td>An input on which your whole pattern gives different results, when a search found one: <code>input</code>, and the matches as <code>source</code> and <code>target</code>.</td></tr>
       <tr><td><code>backtracking</code></td><td>object or null</td><td>Result of the backtracking check. Null with <code>--no-check</code>. <code>status</code> is <code>ok</code>, <code>warning</code> (with <code>growth</code>, an optional <code>degree</code> and an <code>attack</code> input) or <code>unknown</code> (with a <code>reason</code>).</td></tr>
-      <tr><td><code>matches</code></td><td>object</td><td>Only with <code>--text</code> and a converted pattern: the matches as <code>source</code> and <code>target</code>. <code>target</code> is null for Java and <code>pyregex</code>.</td></tr>
+      <tr><td><code>matches</code></td><td>object</td><td>Only with <code>--text</code> and a converted pattern: the matches as <code>source</code> and <code>target</code>. <code>target</code> is null for <code>pyregex</code>.</td></tr>
     </tbody>
   </table>
   </div>

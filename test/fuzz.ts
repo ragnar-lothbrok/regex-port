@@ -6,23 +6,25 @@
  * with the real engine.
  */
 import { type Conversion, type Flavour, type Match, NotSimulated, type Parsed, RegexSyntaxError, StepLimit, type Target, convert, parse, simulate } from '../src/index.ts';
-import { canRead } from '../src/ast.ts';
+import { canRead, some } from '../src/ast.ts';
+import { staleGroups } from '../src/generate.ts';
 import { align, random, sample } from '../src/witness.ts';
 import { type Job, type Result, hasJava, hasPyRegex, needsPlainPcre, round, run, versions } from './harness.ts';
 
-const ALL: Flavour[] = ['js', 'python', 'pcre2'];
-/** Java is checked as a target when a JDK is installed. */
-export const TARGETS: Target[] = [...ALL, ...(hasJava() ? (['java'] as const) : []), ...(hasPyRegex() ? (['pyregex'] as const) : [])];
+/** Java is checked when a JDK is installed. */
+const ALL: Flavour[] = ['js', 'python', 'pcre2', ...(hasJava() ? (['java'] as const) : [])];
+export const TARGETS: Target[] = [...ALL, ...(hasPyRegex() ? (['pyregex'] as const) : [])];
 
 const generator = (flavour: Flavour, rnd: () => number) => {
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
   const js = flavour === 'js';
   const pcre = flavour === 'pcre2';
+  const java = flavour === 'java';
   let groups = 0;
   let closed: number[] = [];
   let names: string[] = [];
-  const chars = ['a', 'b', 'c', 'k', 's', 'i', '1', '_', ' ', '-', '\\n', '\\t', '\\.', '\\r', 'é', 'K', '\\x41', 'ß', ',', '\\-', '#', '/', '"', js || !pcre ? '\\u2028' : '\\x{2028}', '😀'];
-  const esc = ['\\d', '\\w', '\\s', '\\D', '\\W', '\\S', ...(pcre ? ['\\h', '\\v', '\\H', '\\V'] : [])];
+  const chars = ['a', 'b', 'c', 'k', 's', 'i', '1', '_', ' ', '-', '\\n', '\\t', '\\.', '\\r', 'é', 'K', '\\x41', 'ß', ',', '\\-', '#', '/', '"', js || !pcre ? '\\u2028' : '\\x{2028}', '😀', ...(java ? ['\\cA', '\\0101', '\\e', '\\x{e9}'] : [])];
+  const esc = ['\\d', '\\w', '\\s', '\\D', '\\W', '\\S', ...(pcre || java ? ['\\h', '\\v', '\\H', '\\V'] : [])];
   let sets = false; // this pattern has the v flag
   /** A class with the v flag: a union, or operands joined by && or --. */
   const vSet = (d: number): string => {
@@ -33,8 +35,15 @@ const generator = (flavour: Flavour, rnd: () => number) => {
     const s = parts.join(op);
     return `[${rnd() < 0.25 && !s.includes('\\q') ? '^' : ''}${s}]`;
   };
+  /** A Java class: members side by side, nested classes, and && between groups of them. */
+  const javaSet = (d: number): string => {
+    const member = (): string => pick([() => pick(['a', 'k', 's', 'b', '1', '_', 'é', '\\n', '\\]', '-', '^', 'a-c', 'a-z', 'A-Z', '0-9', 'à-ý', 'ß', 'ſ-ƀ']), () => pick(esc), () => pick(['\\p{L}', '\\P{L}', '\\p{Alpha}', '\\p{Punct}', '\\p{IsGreek}', '\\p{Alnum}', '\\p{Space}']), ...(d > 0 ? [() => javaSet(d - 1), () => javaSet(d - 1)] : [])])();
+    const union = () => 'x' + Array.from({ length: 1 + Math.floor(rnd() * 2.5) }, member).join('');
+    return `[${rnd() < 0.25 ? '^' : ''}${union()}${rnd() < 0.3 ? `&&${union()}` : ''}${rnd() < 0.1 ? `&&${union()}` : ''}]`;
+  };
   const cls = (): string => {
     if (sets) return vSet(2);
+    if (java && rnd() < 0.5) return javaSet(2);
     const n = 1 + Math.floor(rnd() * 3);
     let s = '';
     for (let i = 0; i < n; i++) s += pick([() => pick(['a-c', 'a-z', 'A-Z', '0-9', 'k', 's', 'b', '1', '_', '.', 'é', '\\n', '\\]', '\\\\', 'à-ý', '^', '&', '[' , ' ']), () => pick(esc), ...(pcre ? [() => pick(['[:alpha:]', '[:digit:]', '[:^space:]', '[:word:]', '[:lower:]', '[:punct:]', '[:alnum:]', '[:xdigit:]', '[:print:]', '[:upper:]'])] : [])])();
@@ -62,13 +71,14 @@ const generator = (flavour: Flavour, rnd: () => number) => {
       return `(?:\\${pick(closed)})`;
     }
     if (r < 0.96 && !js) return `(?${pick(['i', 's', 'm', 'i', 'im'])}${rnd() < 0.3 ? '-' + pick(['s', 'i']) : ''}:${alt(d - 1)})`.replace(/\?(i|s|m|im)-\1/, '?$1');
-    if (r < 0.975 && !js && closed.length) return `(?(${pick(closed)})${pick(chars)}|${pick(chars)})`;
+    if (r < 0.975 && !js && !java && closed.length) return `(?(${pick(closed)})${pick(chars)}|${pick(chars)})`;
     if (pcre && rnd() < 0.3) return pick([() => `(?${1 + Math.floor(rnd() * (groups + 1))})`, () => `(?${1 + Math.floor(rnd() * Math.max(groups, 1))})`, () => '(?R)?', () => '\\X', () => '\\K', () => (groups++, closed.push(groups), '(?|(a)|(b))'), () => pick(['(*F)', '(*SKIP)', '(*PRUNE)'])])();
     if (pcre && rnd() < 0.5) return pick(['\\R', '\\N', '\\p{L}', '\\p{Lu}', '\\P{Nd}', '\\Qa.b\\E', '(?i)', '(?s)', '(?a)']);
+    if (java && rnd() < 0.5) return pick(['\\R', '\\p{L}', '\\P{Nd}', '\\Qa.b\\E', '(?i)', '(?s)', '(?iu)', '(?U)', '(?d)', '\\p{Lower}', '\\p{Alnum}', '\\p{IsAlphabetic}', '\\p{Print}', '\\p{Punct}', '\\p{javaLetter}', '\\p{Graph}', '\\X']);
     return pick(chars);
   };
   const zero = (d: number): string =>
-    pick([() => '^', () => '$', () => '\\b', () => '\\B', () => `(?=${alt(d - 1)})`, () => `(?!${alt(d - 1)})`, () => `(?<=${pick(['a', 'ab', '\\w', '^', '[ab]c', 'a|bc', '\\b.', '(a)'])})`, () => `(?<!${pick(['a', 'ab', '\\s', '^', 'k|1'])})`, ...(js ? [] : [() => '\\A', () => '\\Z']), ...(pcre ? [() => '\\z'] : [])])().replace('((a))', () => (groups++, closed.push(groups), '((a))'));
+    pick([() => '^', () => '$', () => '\\b', () => '\\B', () => `(?=${alt(d - 1)})`, () => `(?!${alt(d - 1)})`, () => `(?<=${pick(['a', 'ab', '\\w', '^', '[ab]c', 'a|bc', '\\b.', '(a)'])})`, () => `(?<!${pick(['a', 'ab', '\\s', '^', 'k|1'])})`, ...(js ? [] : [() => '\\A', () => '\\Z']), ...(pcre || java ? [() => '\\z'] : [])])().replace('((a))', () => (groups++, closed.push(groups), '((a))'));
   const quant = (): string => pick(['*', '+', '?', '{2}', '{1,2}', '{0,2}', '{1,}', '*', '+', '?']) + pick(['', '', '', '?', js ? '' : '+']);
   const seq = (d: number): string => {
     const n = 1 + Math.floor(rnd() * 3.5);
@@ -80,7 +90,7 @@ const generator = (flavour: Flavour, rnd: () => number) => {
       }
       const before = groups;
       let a = atom(d);
-      if (rnd() < 0.35 && !/^\(\?[ias]\)$/.test(a) && before >= 0) a += quant();
+      if (rnd() < 0.35 && !/^\(\?[a-zU]+\)$/.test(a) && before >= 0) a += quant();
       s += a;
     }
     return s;
@@ -96,7 +106,7 @@ const generator = (flavour: Flavour, rnd: () => number) => {
     names = [];
     sets = js && rnd() < 0.2;
     const pattern = alt(3);
-    const letters = js ? ['i', 'm', 's', 'u', 'u', 'y'] : flavour === 'python' ? ['i', 'm', 's', 'a', 'x'] : ['i', 'm', 's', 'u', 'u', 'u', 'D', 'U', 'A', 'x'];
+    const letters = js ? ['i', 'm', 's', 'u', 'u', 'y'] : flavour === 'python' ? ['i', 'm', 's', 'a', 'x'] : java ? ['i', 'm', 's', 'd', 'u', 'x', 'U'] : ['i', 'm', 's', 'u', 'u', 'u', 'D', 'U', 'A', 'x'];
     let flags = '';
     for (const f of letters) if (!flags.includes(f) && rnd() < (f === 'u' ? 0.5 : f === 'i' ? 0.35 : f === 'x' || f === 'U' || f === 'A' || f === 'y' ? 0.06 : 0.2)) flags += f;
     return { pattern, flags: sets ? `${flags.replace('u', '')}v` : flags };
@@ -163,8 +173,11 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
     const list = [...inputs].filter((s) => !markedFlag(s) && !(oldPython && s === '' && c.from === 'python' && c.pattern.includes('\\B')) && (!known || quick(src, s)) && !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s));
     const sourceAt = list.map((input) => add({ flavour: c.from, pattern: c.pattern, flags: c.flags, input, noAutoPossess: needsPlainPcre(c.from, c.pattern) }));
 
+    // Java can leave text in a group that did not match, and it can look at half an emoji. Notes say both.
+    const javaQuirk = (p: Parsed, s: string) => p.flavour === 'java' && (staleGroups(p.node).length > 0 || (/[\u{10000}-\u{10ffff}]/u.test(s) && !some(p.node, (n) => n.t === 'char' && n.cp > 0xffff)));
     if (known && !quirk)
       list.forEach((input, i) => {
+        if (javaQuirk(src, input)) return;
         let sim: string;
         try {
           sim = text(simulate(src, input));
@@ -209,7 +222,7 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
         const at = add({ flavour: to, pattern: r.pattern!, flags: r.flags, input });
         let sim: string | null = null;
         try {
-          if (parsedTarget) sim = text(simulate(parsedTarget, input));
+          if (parsedTarget && !javaQuirk(parsedTarget, input)) sim = text(simulate(parsedTarget, input));
         } catch {
           // too slow
         }

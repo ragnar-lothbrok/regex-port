@@ -4,7 +4,7 @@
  * PCRE2 matches in the browser. The tests compare it with the real engines.
  */
 import { type Node, type Parsed, type SetItem, some } from './ast.ts';
-import { captures, groupBodies, len } from './analyse.ts';
+import { captures, groupBodies, len, nullable } from './analyse.ts';
 import { itemMatches, variants } from './charset.ts';
 
 /** Where a match or a group lies in the text, or null for a group that did not take part. */
@@ -30,12 +30,14 @@ class Matcher {
   limit: number;
   end = 0;
   js: boolean;
+  java: boolean;
   groups: Map<number, Node>;
 
   constructor(parsed: Parsed, input: string, limit: number) {
     this.parsed = parsed;
     this.limit = limit;
     this.js = parsed.flavour === 'js';
+    this.java = parsed.flavour === 'java';
     this.groups = groupBodies(parsed.node).set(0, parsed.node);
     if (parsed.unit === 'utf16') {
       for (let i = 0; i < input.length; i++) this.push(input.charCodeAt(i), i);
@@ -84,6 +86,14 @@ class Matcher {
 
   word(pos: number, mode: Extract<Node, { t: 'wordb' }>['mode']): boolean {
     const u = this.text[pos];
+    if (mode === 'java') {
+      // An accent mark belongs to the word when a letter or digit comes before it, with nothing but marks between.
+      const has = (at: number, re: RegExp) => this.text[at] !== undefined && re.test(String.fromCodePoint(this.text[at]!));
+      if (u === undefined || WORD_ASCII(u)) return u !== undefined;
+      if (!has(pos, /\p{Mn}/u)) return false;
+      while (has(pos, /\p{Mn}/u)) pos--;
+      return has(pos, /[\p{L}\p{Nd}]/u);
+    }
     return u !== undefined && (mode === 'ascii' ? WORD_ASCII(u) : itemMatches({ t: 'esc', k: 'w', mode, neg: false }, u));
   }
 
@@ -275,6 +285,7 @@ class Matcher {
         }
         return this.m(body, p, start, back, (q, d) => {
           if (this.js && count >= min && q === p) return null;
+          if (this.java && q === p) return k(q, d); // leaves the loop, even when more passes are required
           return pass(count + 1, q, d, python ? (count >= min ? p : -1) : !this.js && max === Infinity && q === p ? p : -1);
         });
       };
@@ -314,8 +325,12 @@ class Matcher {
       if (firstOnly) break;
       const [s, e] = hit[0]!;
       pos = e;
-      retry = s === e && !this.js;
-      if (s === e && this.js) pos++;
+      const steps = this.js || this.java;
+      retry = s === e && !steps;
+      if (s === e && steps) {
+        if (this.java && this.parsed.sticky) break; // \G stays where the last match ended
+        pos++;
+      }
     }
     return out;
   }
@@ -332,6 +347,7 @@ const utf8 = (cp: number): number[] => {
 export const simulate = (parsed: Parsed, input: string, options: { limit?: number; firstOnly?: boolean } = {}): Match[] => {
   if (parsed.notes.some((n) => n.kind === 'cannot')) throw new NotSimulated('The simulator does not support this pattern.');
   if (some(parsed.node, (n) => n.t === 'keep') && some(parsed.node, (n) => n.t === 'call')) throw new NotSimulated('The simulator does not know \\K together with a call.');
+  if (parsed.flavour === 'java' && /[\ud800-\udbff]/.test(input) && nullable(parsed.node)) throw new NotSimulated('This pattern can match nothing at all, and Java then looks in the middle of an emoji as well. The simulator works in whole characters.');
   const m = new Matcher(parsed, input, options.limit ?? 200_000);
 
   m.index.push(input.length);

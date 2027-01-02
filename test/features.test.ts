@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { type Flavour, convert, underline } from '../src/index.ts';
+import { type Flavour, type Target, convert, underline } from '../src/index.ts';
 
 const root = new URL('../', import.meta.url);
 const cli = (args: string[], input?: string) => spawnSync(process.execPath, ['src/cli.ts', ...args], { cwd: root, encoding: 'utf8', ...(input === undefined ? {} : { input }) });
@@ -182,7 +182,6 @@ for (const [from, pattern, flags, code, ...codes] of java)
     assert.equal(r.code, code);
     assert.deepEqual(r.notes.map((n) => n.code), codes);
     assert.equal(r.pattern === null, r.notes.some((n) => n.kind === 'cannot'));
-    assert.equal(r.witness, null, 'Java is not simulated, so no whole-pattern example is searched for');
     for (const n of r.notes) if (n.kind === 'differs' && n.code !== 'renamed-group') assert.ok(n.example, `${n.code} has no example`);
   });
 
@@ -199,19 +198,51 @@ test('java: replacement strings', () => {
   assert.deepEqual([before.replacement, before.notes.map((n) => n.code)], [null, ['replacement']]);
 });
 
-test('java: can be written but not read, and is not simulated', () => {
-  const from = cli(['-f', 'java', '-t', 'js', 'a']);
-  assert.equal(from.status, 3);
-  assert.match(from.stderr, /Java patterns cannot be read yet/);
-  const text = cli(['-f', 'js', '-t', 'java', '--no-check', 'a+', '--text', 'caat']);
+test('java: matches are simulated on both sides', () => {
+  const text = cli(['-f', 'java', '-t', 'js', '--no-check', 'a+$', '--text', 'caat aa\r\n']);
   assert.equal(text.status, 0);
-  assert.match(text.stdout, /^Pattern\.compile\("a\+"\)\n/);
-  assert.match(text.stdout, /JavaScript matches \(simulated\): "aa"@1\nJava matches are not simulated\./);
+  assert.match(text.stdout, /Java matches \(simulated\): "aa"@5\nJavaScript matches \(simulated\): "aa"@5\n/);
   const json = JSON.parse(cli(['-f', 'js', '-t', 'java', '--no-check', '--json', 'a+', '--text', 'caat']).stdout) as { to: string; matches: { source: unknown; target: unknown } };
-  assert.deepEqual([json.to, json.matches.target], ['java', null]);
+  assert.deepEqual([json.to, json.matches.target], ['java', [[[1, 3]]]]);
   const batch = cli(['-f', 'python', '-t', 'java', '--no-check', '-b', '-'], '\\bcat\\b\n(?(1)a|b)(x)\n');
   assert.match(batch.stdout, /^line +result +Java\n1 +converted +Pattern\.compile\(/);
   assert.equal(batch.status, 2);
+  assert.match(cli(['-f', 'pyregex', '-t', 'js', 'a']).stderr, /cannot be read yet/);
+});
+
+const fromJava: [pattern: string, flags: string, to: Target, code: string | null, ...notes: string[]][] = [
+  ['[a-z&&[^aeiou]]+', '', 'python', 're.compile(r"[b-df-hj-np-tv-z]+")', 'set-operations'],
+  ['(?<year>\\d{4})', '', 'js', '/(?<year>\\d{4})/u'],
+  ['a$', '', 'js', '/a(?=(?:\\r\\n|(?<!\\r)\\n|[\\r\\u0085\\u2028\\u2029])?$)/u', 'java-line-ends'],
+  ['a$', 'd', 'js', '/a(?=\\n?$)/u', 'dollar-newline'],
+  ['.*;$', 'dm', 'js', '/[^\\n]*;(?=\\n|$)/u', 'dot-newline', 'line-anchors'],
+  ['(?i)k', '', 'js', '/k/i'],
+  ['\\p{Alpha}\\p{IsGreek}', '', 'pcre2', '/[A-Za-z]\\p{sc:Greek}/u'],
+  ['\\bcat', '', 'pcre2', '/(*UTF)\\bcat/', 'java-word-boundary'],
+  ['\\ca', '', 'js', '/!/u'],
+  ['\\1(a)', '', 'js', '/(?!)(a)/u', 'forward-reference'],
+  ['(?:\\1b|(a))+', '', 'js', null, 'forward-reference', 'loop-captures', 'stale-groups', 'forward-reference'],
+  ['a{2}{3}', '', 'js', '/a{2}/u', 'stacked-repeat'],
+  ['a\\p{InGreek}', '', 'pcre2', null, 'property'],
+  ['[a&&]', '', 'js', null, 'class-operand', 'set-operations'],
+  ['(?<=a+)b', '', 'js', null, 'lookbehind-width'],
+  ['a\\b{g}', '', 'js', null, 'grapheme-boundary'],
+];
+
+for (const [pattern, flags, to, code, ...codes] of fromJava)
+  test(`java /${pattern}/${flags} to ${to}`, () => {
+    const r = convert(pattern, { from: 'java', to, flags });
+    assert.equal(r.code, code);
+    assert.deepEqual(r.notes.map((n) => n.code), codes);
+    for (const n of r.notes) if (n.kind === 'differs') assert.ok(n.example, `${n.code} has no example`);
+  });
+
+test('java: replacement strings are read', () => {
+  const to = (replacement: string, pattern = '(a)(?<n>b)') => convert(pattern, { from: 'java', to: 'python', replacement }).replacement;
+  assert.equal(to('$1${n}\\$\\\\$12'), '\\g<1>\\g<2>$\\\\\\g<1>2');
+  assert.throws(() => to('$3'), /does not exist/);
+  assert.throws(() => to('$x'), /must be followed by a group number/);
+  assert.throws(() => to('a\\'), /ends with a backslash/);
 });
 
 // --- Python's regex module ---

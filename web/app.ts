@@ -6,13 +6,14 @@ import { pieces, verdict as overall } from './marks.ts';
 import type { Request } from './worker.ts';
 
 const NAMES: Record<Target, string> = { js: 'JavaScript', python: 'Python re', pcre2: 'PCRE2', java: 'Java', pyregex: 'Python regex module' };
-/** Java and the regex module can be written but not read, so they are offered as targets only. */
+/** The regex module can be written but not read, so it is offered as a target only. */
 const TARGETS = Object.keys(NAMES) as Target[];
 const FLAVOURS = TARGETS.filter(canRead);
 const FLAGS: Record<Flavour, [string, string][]> = {
   js: [['i', 'ignore case'], ['m', 'multiline'], ['s', 'dot matches all'], ['u', 'unicode'], ['v', 'unicode sets'], ['y', 'sticky']],
   python: [['i', 'IGNORECASE'], ['m', 'MULTILINE'], ['s', 'DOTALL'], ['x', 'VERBOSE'], ['a', 'ASCII']],
   pcre2: [['i', 'caseless'], ['m', 'multiline'], ['s', 'dotall'], ['x', 'extended'], ['u', 'UTF + UCP'], ['D', 'dollar end only'], ['U', 'ungreedy'], ['A', 'anchored']],
+  java: [['i', 'CASE_INSENSITIVE'], ['m', 'MULTILINE'], ['s', 'DOTALL'], ['x', 'COMMENTS'], ['u', 'UNICODE_CASE'], ['U', 'UNICODE_CHARACTER_CLASS'], ['d', 'UNIX_LINES']],
 };
 type State = { from: Flavour; to: Target; pattern: string; flags: string; replacement: string; text: string };
 
@@ -24,8 +25,9 @@ const EXAMPLES: { name: string; state: Partial<State> & Pick<State, 'from' | 'to
   { name: 'Verbose', state: { from: 'python', to: 'pcre2', pattern: '(\\d+)   # amount\n\\s*\n(kg|lb)  # unit', flags: 'xi', text: '12 KG, 3lb' } },
   { name: 'Lookbehind', state: { from: 'js', to: 'python', pattern: '(?<=\\$|USD )\\d+', flags: 'u', text: '$42 USD 17 €9' } },
   { name: 'Set operations', state: { from: 'js', to: 'pcre2', pattern: '[\\p{L}--[a-z]]+', flags: 'v', text: 'ABC déjà vu' } },
-  { name: 'Slow pattern', state: { from: 'js', to: 'python', pattern: '^(a+)+$', flags: 'u', text: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab' } },
+  { name: 'Slow', state: { from: 'js', to: 'python', pattern: '^(a+)+$', flags: 'u', text: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab' } },
   { name: 'To Java', state: { from: 'python', to: 'java', pattern: '\\b(?P<word>\\w+)\\s+(?P=word)\\b', flags: 'i', text: 'It is is fine' } },
+  { name: 'From Java', state: { from: 'java', to: 'python', pattern: '[a-z&&[^aeiou]]+(?=\\.$)', flags: '', text: 'rhythm. try.' } },
   { name: 'Python regex', state: { from: 'js', to: 'pyregex', pattern: '(?<=\\$\\s?)\\p{Lu}{3}', flags: 'u', text: 'pay $ USD or $EUR' } },
   { name: 'Named parts', state: { from: 'pcre2', to: 'js', pattern: '(?(DEFINE)(?<byte>25[0-5]|2[0-4]\\d|1?\\d?\\d))^(?&byte)(?:\\.(?&byte)){3}$', flags: '', text: '192.168.0.1' } },
   { name: 'Recursion', state: { from: 'pcre2', to: 'python', pattern: '\\((?:[^()]++|(?R))*\\)', flags: 'u', text: '(a(b)c)' } },
@@ -247,7 +249,7 @@ const showMatches = async (c: Conversion | null) => {
   const replies = await Promise.all(
     jobs.map((j) => {
       if (j.pattern === null) return Promise.resolve({ ok: false, error: 'No converted pattern to run.' } as Reply<Match[]>);
-      if (!canRead(j.flavour)) return Promise.resolve({ ok: false, error: `These patterns are not run in the browser. Paste the converted pattern into ${j.flavour === 'java' ? 'Java' : 'Python'} to compare; the notes above say where it can differ.` } as Reply<Match[]>);
+      if (!canRead(j.flavour)) return Promise.resolve({ ok: false, error: `These patterns are not run in the browser. Paste the converted pattern into Python to compare; the notes above say where it can differ.` } as Reply<Match[]>);
       return j.runner.run<Match[]>({ kind: 'match', pattern: j.pattern, flags: j.flags, flavour: j.flavour, text });
     }),
   );

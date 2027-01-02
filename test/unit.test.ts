@@ -28,7 +28,7 @@ const found = (pattern: string, flavour: Flavour, text: string, flags = flavour 
 // --- src/ast.ts and src/parse.ts ---
 
 test('ast: flavours that can be read, and walking a tree', () => {
-  assert.deepEqual((['js', 'python', 'pcre2', 'java', 'pyregex'] as Target[]).filter(canRead), ALL);
+  assert.deepEqual((['js', 'python', 'pcre2', 'java', 'pyregex'] as Target[]).filter(canRead), [...ALL, 'java']);
   const n = tree('a(b|c)*');
   assert.deepEqual(kinds(n), ['seq', 'char', 'quant', 'group', 'alt', 'char', 'char']);
   let count = 0;
@@ -234,6 +234,32 @@ test('convert: properties written out for Python re', () => {
   assert.deepEqual(simulate(parse('\\P{ASCII}', 'iu', 'js'), 'sa').length, 1);
 });
 
+test('java: what the parser refuses', () => {
+  for (const [p, flags, why] of [
+    ['{', '', /\\\{/], ['a{,2}', '', /\\\{/], ['*a', '', /Dangling/], ['a??+', '', /Dangling/], ['(?<a_b>c)', '', /Bad group name/], ['(?<n>a)(?<n>b)', '', /already used/], ['\\k<n>(?<n>a)', '', /before the reference/],
+    ['(?<=(a)\\1)b', '', /backreference inside a lookbehind/], ['\\y', '', /Unknown escape/], ['\\08', '', /octal/], ['\\x4', '', /Bad \\x/], ['[a-\\d]', '', /Illegal character range/], ['[c-a]', '', /out of order/], ['[\\R]', '', /Unknown escape/],
+    ['\\p{lower}', '', /no property/], ['\\E', '', /without/], ['[]', '', /Unterminated/], ['(?z)a', '', /inline flag/], ['a', 'g', /flag/],
+  ] as const) assert.throws(() => parse(p, flags, 'java'), why, p);
+  assert.doesNotThrow(() => parse('\\p{lower}', 'U', 'java'));
+});
+
+test('java: matches', () => {
+  const at = (pattern: string, text: string, flags = '') => simulate(parse(pattern, flags, 'java'), text).map((m) => m[0]![0]);
+  assert.deepEqual(at('$', 'a\r\n'), [1, 3], 'not between \\r and \\n');
+  assert.deepEqual(at('$', 'a\r\n', 'd'), [2, 3]);
+  assert.deepEqual(at('^', 'a\r\nb\u0085c\n', 'm'), [0, 3, 5], 'not at the end of the text');
+  assert.deepEqual(at('^', '', 'm'), []);
+  assert.deepEqual(at('(?:a|^){2}b', 'ab'), [], 'a pass over nothing leaves the loop');
+  assert.deepEqual(at('a\\b', 'a\u0301 a'), [3], 'an accent belongs to the word');
+  assert.deepEqual(at('\\Ga?', 'aba'), [0, 1], '\\G stays at the last match');
+  assert.deepEqual(at('(?iu)[\u017F-\u0180]', 's\u017F'), [1], 'a range is not tested both ways');
+  assert.deepEqual(at('\u00DF', '\u1E9E', 'iu'), [], 'alone it does not find its capital form');
+  assert.deepEqual(at('a\u00DF', 'a\u1E9E', 'iu'), [0]);
+  assert.deepEqual(at('(?i)(?U)\u00E9', '\u00C9'), [0], 'U brings u with it');
+  assert.deepEqual(at('(?iU-U)\u00E9', '\u00C9'), []);
+  assert.throws(() => at('', '\u{1F600}'), /middle of an emoji/);
+});
+
 test('analyse: how long a match can be', () => {
   const l = (p: string, f: Flavour = 'js') => { const r = len(tree(p, f)); return [r.min, r.max]; };
   assert.deepEqual(l('abc'), [3, 3]);
@@ -365,7 +391,7 @@ test('props: names are read and written per engine', () => {
 // --- src/replacement.ts ---
 
 test('replacement: every form is read', () => {
-  const two: Record<Flavour, string> = { js: '(?<y>a)(b)', python: '(?P<y>a)(b)', pcre2: '(?<y>a)(b)' };
+  const two: Record<Flavour, string> = { js: '(?<y>a)(b)', python: '(?P<y>a)(b)', pcre2: '(?<y>a)(b)', java: '(?<y>a)(b)' };
   const read = (s: string, f: Flavour) => parseReplacement(s, f, parse(two[f], f === 'python' ? '' : 'u', f));
   const g = (n: number): Piece => ({ t: 'group', n });
   const t = (s: string): Piece => ({ t: 'text', s });

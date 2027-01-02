@@ -5,19 +5,19 @@ import { checkBacktracking } from './backtracking.ts';
 import { type Conversion, type Flavour, type Match, type Target, RegexSyntaxError, convert, flavourName, parse, simulate, toCode, underline } from './index.ts';
 import type { BacktrackingReport } from './backtracking.ts';
 
-const HELP = `Convert a regex between JavaScript, Python re and PCRE2, or to Java or Python's regex module, and show what changes.
+const HELP = `Convert a regex between JavaScript, Python re, PCRE2 and Java, or to Python's regex module, and show what changes.
 
 Usage: regex-port --from <flavour> --to <flavour> [options] <pattern>
        regex-port --from <flavour> --to <flavour> --batch <file>
 
-  -f, --from     js, python or pcre2
+  -f, --from     js, python, pcre2 or java
   -t, --to       js, python, pcre2, java or pyregex (Python's third-party regex
-                 module; it and Java can be written but not read)
+                 module, which can be written but not read)
   -F, --flags    flags of the source pattern, for example im
                  (/pattern/flags also works for js and pcre2; pcre2 uses PHP's letters)
   -r, --replace  a replacement string to convert as well
   -x, --text     sample text; prints the matches before and after (simulated;
-                 Java and pyregex matches are not simulated)
+                 pyregex matches are not simulated)
   -b, --batch    convert every pattern in a file and print one row for each:
                  a text file with one pattern on each line, or a .json file
                  holding a list of patterns or of {"pattern", "flags",
@@ -33,7 +33,7 @@ Exit codes: 0 converted, 1 converted but behaves differently somewhere,
 With --batch the exit code is the highest one any pattern would give.
 `;
 
-const ALIASES: Record<string, Flavour> = { js: 'js', javascript: 'js', ecmascript: 'js', py: 'python', python: 'python', pcre: 'pcre2', pcre2: 'pcre2', php: 'pcre2' };
+const ALIASES: Record<string, Flavour> = { js: 'js', javascript: 'js', ecmascript: 'js', py: 'python', python: 'python', pcre: 'pcre2', pcre2: 'pcre2', php: 'pcre2', java: 'java' };
 
 const fail = (message: string): never => {
   process.stderr.write(`regex-port: ${message}\n`);
@@ -41,11 +41,11 @@ const fail = (message: string): never => {
 };
 
 /** Names that work with --to only. */
-const WRITE_ONLY: Record<string, Target> = { java: 'java', pyregex: 'pyregex', regex: 'pyregex', 'python-regex': 'pyregex' };
+const WRITE_ONLY: Record<string, Target> = { pyregex: 'pyregex', regex: 'pyregex', 'python-regex': 'pyregex' };
 
 /** Split /pattern/flags, which is accepted for JavaScript and PCRE2 when no flags were given. */
 const undelimit = (pattern: string, from: Flavour, flags: string | undefined): { pattern: string; flags: string } => {
-  const m = from !== 'python' && flags === undefined ? /^\/([\s\S]*)\/([a-zA-Z]*)$/.exec(pattern) : null;
+  const m = (from === 'js' || from === 'pcre2') && flags === undefined ? /^\/([\s\S]*)\/([a-zA-Z]*)$/.exec(pattern) : null;
   return m ? { pattern: m[1]!, flags: m[2]! } : { pattern, flags: flags ?? '' };
 };
 
@@ -136,9 +136,9 @@ const main = async (): Promise<number> => {
     process.stdout.write(HELP);
     return 0;
   }
-  const flavour = (name: string | undefined, opt: string): Flavour => ALIASES[name?.toLowerCase() ?? ''] ?? fail(`--${opt} must be js, python${opt === 'to' ? ', pcre2, java or pyregex' : ' or pcre2'}`);
+  const flavour = (name: string | undefined, opt: string): Flavour => ALIASES[name?.toLowerCase() ?? ''] ?? fail(`--${opt} must be js, python${opt === 'to' ? ', pcre2, java or pyregex' : ', pcre2 or java'}`);
   const unread = WRITE_ONLY[v.from?.toLowerCase() ?? ''];
-  if (unread) fail(unread === 'java' ? 'Java patterns cannot be read yet; java works only with --to' : 'Patterns for the regex module cannot be read yet; pyregex works only with --to. If the pattern has no regex-only syntax, use --from python');
+  if (unread) fail('Patterns for the regex module cannot be read yet; pyregex works only with --to. If the pattern has no regex-only syntax, use --from python');
   const from = flavour(v.from, 'from');
   const to: Target = WRITE_ONLY[v.to?.toLowerCase() ?? ''] ?? flavour(v.to, 'to');
   if (v.batch !== undefined) {
@@ -176,7 +176,7 @@ const main = async (): Promise<number> => {
     say(`\nWARNING  This pattern can be very slow on some inputs (${backtracking.growth}${backtracking.degree ? `, degree ${backtracking.degree}` : ''} backtracking), for example ${backtracking.attack}`);
   if (matches) {
     const list = (ms: Match[]) => ms.map((m) => JSON.stringify(v.text!.slice(m[0]![0], m[0]![1])) + `@${m[0]![0]}`).join(' ') || '(none)';
-    say(`\n${flavourName(from)} matches (simulated): ${list(matches.source)}\n${matches.target ? `${flavourName(to)} matches (simulated): ${list(matches.target)}` : `${flavourName(to)} matches are not simulated. Run the converted pattern in ${to === 'java' ? 'Java' : 'Python'} to compare.`}`);
+    say(`\n${flavourName(from)} matches (simulated): ${list(matches.source)}\n${matches.target ? `${flavourName(to)} matches (simulated): ${list(matches.target)}` : `${flavourName(to)} matches are not simulated. Run the converted pattern in Python to compare.`}`);
   }
   return code;
 };

@@ -30,7 +30,7 @@
   "@type": "WebApplication",
   "name": "regex-port",
   "url": "https://ragnar-lothbrok.github.io/regex-port/",
-  "description": "Converts a regular expression between JavaScript, Python re and PCRE2, or to Java and Python's regex module, and shows where the behaviour differs.",
+  "description": "Converts a regular expression between JavaScript, Python re, PCRE2 and Java, or to Python's regex module, and shows where the behaviour differs.",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Any, in a web browser",
   "isAccessibleForFree": true,
@@ -42,8 +42,8 @@
 <body>
 <header class="top cover">
   <p class="name">regex-port</p>
-  <h1>Regex converter: JavaScript, Python, PCRE2</h1>
-  <p class="lead">A phrasebook for regular expressions. The same pattern on two facing pages, with a stamp where its meaning changes. Java and Python's <code>regex</code> module work as targets too.</p>
+  <h1>Regex converter: JavaScript, Python, PCRE2, Java</h1>
+  <p class="lead">A phrasebook for regular expressions. The same pattern on two facing pages, with a stamp where its meaning changes. Python's <code>regex</code> module works as a target too.</p>
   <nav aria-label="Site">
     <a href="docs/">Documentation</a>
     <a href="https://github.com/ragnar-lothbrok/regex-port">Source on GitHub</a>
@@ -143,7 +143,7 @@
       <h3>Why does it say a pattern cannot be converted?</h3>
       <p>Some things have no equivalent, such as recursion in JavaScript. You then get the reason and no pattern, because one that compiles but matches something else would be worse.</p>
       <h3>Can I convert a Java regex to Python?</h3>
-      <p>Not yet. Java and Python's <code>regex</code> module can be written but not read, so they are offered on the right page only.</p>
+      <p>Yes. Choose Java as the source and give the regex itself, without the doubled backslashes of a Java string. Classes such as <code>[a-z&amp;&amp;[^aeiou]]</code> and Java's own line ends are worked out. Only Python's <code>regex</code> module cannot be read, so it is offered on the right page only.</p>
       <h3>Is my pattern sent to a server?</h3>
       <p>No. Everything runs in your browser. The page uses no cookies and stores nothing. The address bar holds what you typed after the <code>#</code>, so that you can share a link, and browsers do not send that part to a server.</p>
     </section>
@@ -151,7 +151,7 @@
 </main>
 
 <footer class="cover">
-  <p>Everything runs in your browser; nothing you type is sent anywhere. JavaScript matches come from your browser's own engine. Python and PCRE2 matches come from a simulator that is tested against the real engines. Java and regex module matches are not shown.</p>
+  <p>Everything runs in your browser; nothing you type is sent anywhere. JavaScript matches come from your browser's own engine. Python, PCRE2 and Java matches come from a simulator that is tested against the real engines. Matches of the regex module are not shown.</p>
   <p>Backtracking check by <a href="https://makenowjust-labs.github.io/recheck/">recheck</a>. <a href="docs/">Documentation</a>. <a href="THIRD_PARTY_LICENSES.txt">Licences</a>.</p>
 </footer>
 </body>

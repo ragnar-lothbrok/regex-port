@@ -1,7 +1,7 @@
 {
   "name": "regex-port",
   "version": "0.1.0",
-  "description": "Regex converter for JavaScript, Python and PCRE2 (PHP), with Java and Python's regex module as targets. Shows where the meaning of a pattern changes.",
+  "description": "Regex converter for JavaScript, Python, PCRE2 (PHP) and Java, with Python's regex module as a target. Shows where the meaning of a pattern changes.",
   "type": "module",
   "license": "MIT",
   "author": "Raghunandan Gupta",

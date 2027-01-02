@@ -3,19 +3,19 @@
  * matches, not how it was written, so `$` in JavaScript and `$` in Python
  * become different nodes.
  */
-export type Flavour = 'js' | 'python' | 'pcre2';
+export type Flavour = 'js' | 'python' | 'pcre2' | 'java';
 
-/** What a pattern can be converted to. Java and Python's third-party regex module ("pyregex") are written but not read. */
-export type Target = Flavour | 'java' | 'pyregex';
+/** What a pattern can be converted to. Python's third-party regex module ("pyregex") is written but not read. */
+export type Target = Flavour | 'pyregex';
 
 /** The flavours that can be parsed and simulated. */
-export const canRead = (t: Target): t is Flavour => t !== 'java' && t !== 'pyregex';
+export const canRead = (t: Target): t is Flavour => t !== 'pyregex';
 
 /** Which characters count as "the same letter" when ignoring case. */
-export type Fold = 'ascii' | 'js' | 'uni' | 'py' | 'pylow' | 'pyregex'; // pylow: Python backreferences
+export type Fold = 'ascii' | 'js' | 'uni' | 'py' | 'pylow' | 'pyregex' | 'java'; // pylow: Python backreferences, java: with UNICODE_CASE
 
 /** Which characters a shorthand such as \w stands for. */
-export type EscMode = 'ascii' | 'js' | 'jsiu' | 'uni' | 'py' | 'pcre';
+export type EscMode = 'ascii' | 'js' | 'jsiu' | 'uni' | 'py' | 'pcre' | 'java'; // java: only for \b, where accent marks count as well
 export type EscKind = 'd' | 'w' | 's' | 'h' | 'v';
 
 export type Prop = {
@@ -45,8 +45,8 @@ export type Node = (
   | { t: 'empty' }
   | { t: 'never' }
   | { t: 'char'; cp: number; i: Fold | null }
-  /** `stray`: also matches a lone 0x85 byte, which \R does in PCRE2 without UTF mode. */
-  | { t: 'set'; neg: boolean; items: SetItem[]; i: Fold | null; stray?: boolean }
+  /** `stray`: also matches a lone 0x85 byte, which \R does in PCRE2 without UTF mode. `dot`: this is how Java's "." is written out. */
+  | { t: 'set'; neg: boolean; items: SetItem[]; i: Fold | null; stray?: boolean; dot?: boolean }
   | { t: 'dot'; excl: 'none' | 'lf' | 'js' }
   | { t: 'assert'; k: AssertKind }
   | { t: 'wordb'; neg: boolean; mode: EscMode }
