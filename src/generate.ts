@@ -857,9 +857,9 @@ class Generator {
     const other = this.src === 'js' ? NAMES[this.target] : NAMES[this.src];
     const u = this.src === 'pcre2' ? 'u' : '';
     if (this.rx && n.max > 1 && canBacktrack(n.body) && captures(n.body).some((g) => some(this.parsed.node, (x) => (x.t === 'backref' || x.t === 'cond') && x.n === g)))
-      this.note('differs', 'loop-backreference', 'The regex module takes a shortcut when a group in a loop is used by a backreference. When the loop can split the text in more than one way, it can miss a match or report a shorter one.', { pattern: '(\\w+)*\\1', flags: u, input: 'abccccd' });
+      this.note('differs', 'loop-backreference', 'Older versions of the regex module (seen in 2026.9.29, gone in 2027.1.1) take a shortcut when a group in a loop is used by a backreference. When the loop can split the text in more than one way, they can miss a match or report a shorter one.', { pattern: '(\\w+)*\\1', flags: u, input: 'abccccd' });
     if (this.rx && n.min === 0 && some(n.body, (x) => x.t === 'cond'))
-      this.note('differs', 'optional-conditional', 'The regex module remembers that an optional conditional did not match, even after the group it asks about has changed. It can then miss a match.', { pattern: '()??cc1(?(1)#|c)?1', flags: u, input: 'cc1#1' });
+      this.note('differs', 'optional-conditional', 'Older versions of the regex module (seen in 2026.9.29, gone in 2027.1.1) remember that an optional conditional did not match, even after the group it asks about has changed. They can then miss a match.', { pattern: '()??cc1(?(1)#|c)?1', flags: u, input: 'cc1#1' });
     if (this.java && n.max > 1 && nullable(n.body) && len(n.body).max > 0)
       this.note('differs', 'empty-loops', `The part being repeated can match an empty string. Java leaves the loop as soon as one pass matches nothing, even when more passes are required, while ${NAMES[this.src]} carries on. Matches or groups can differ.`, { pattern: '(?:a|^){2}b', flags: u, input: 'ab' });
     if (!this.crossJs) {
