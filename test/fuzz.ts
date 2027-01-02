@@ -123,10 +123,10 @@ const generator = (flavour: Flavour, rnd: () => number) => {
   };
 };
 
-/** Before Python 3.14, \B did not match in an empty string. The tool follows 3.14. */
 /** PCRE2 10.43 knows fewer accent marks as Greek, and its \X joins two emoji that stand side by side. */
 const oldPcre = Number(versions().pcre2!.split(/[. ]/)[1]) < 45;
 const olderData = (pattern: string, s: string): boolean => oldPcre && ((/Greek/.test(pattern) && /\p{M}/u.test(s)) || (/\\X/.test(pattern) && /\p{ExtPict}{2}/u.test(s)));
+/** Before Python 3.14, \B did not match in an empty string. The tool follows 3.14. */
 const oldPython = Number(versions().python!.split('.')[1]) < 14;
 
 /** Java 17 and older throw on a case-insensitive backreference to text outside the BMP. The tool says so in a note. */
