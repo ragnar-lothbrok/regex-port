@@ -124,6 +124,9 @@ const generator = (flavour: Flavour, rnd: () => number) => {
 };
 
 /** Before Python 3.14, \B did not match in an empty string. The tool follows 3.14. */
+/** PCRE2 10.43 knows fewer accent marks as Greek, and its \X joins two emoji that stand side by side. */
+const oldPcre = Number(versions().pcre2!.split(/[. ]/)[1]) < 45;
+const olderData = (pattern: string, s: string): boolean => oldPcre && ((/Greek/.test(pattern) && /\p{M}/u.test(s)) || (/\\X/.test(pattern) && /\p{ExtPict}{2}/u.test(s)));
 const oldPython = Number(versions().python!.split('.')[1]) < 14;
 
 /** Java 17 and older throw on a case-insensitive backreference to text outside the BMP. The tool says so in a note. */
@@ -184,7 +187,7 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
     const oldNotes = ['loop-backreference', 'optional-conditional'];
     const older = (pattern: string, flags: string) => convert(pattern, { from: 'pyregex', to: 'pcre2', flags, examples: false }).notes.some((n) => oldNotes.includes(n.code));
     const oldRx = c.from === 'pyregex' && older(c.pattern, c.flags);
-    const list = [...inputs].filter((s) => !markedFlag(s) && !(oldPython && s === '' && c.from === 'python' && c.pattern.includes('\\B')) && (!known || quick(src, s)) && !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s));
+    const list = [...inputs].filter((s) => !markedFlag(s) && !olderData(c.pattern, s) && !(oldPython && s === '' && c.from === 'python' && c.pattern.includes('\\B')) && (!known || quick(src, s)) && !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s));
     const sourceAt = list.map((input) => add({ flavour: c.from, pattern: c.pattern, flags: c.flags, input, noAutoPossess: needsPlainPcre(c.from, c.pattern) }));
 
     // Java can leave text in a group that did not match, and it can look at half an emoji. Notes say both.

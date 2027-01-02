@@ -538,7 +538,7 @@ Good to know:
 - With `i`, JavaScript treats U+0345 (a combining Greek mark) as a letter. This one is not reported.
 - PCRE2 has an optimisation called auto-possessification that is meant to be invisible but changes some results. In 10.49, `/.*\R/` does not match `"1\r"`, `/ *(?>(?:xy)?) /` does not match two spaces, `/(*UTF)\v*\S/` does not match U+2028, and a pattern that calls itself with `(?R)` can miss matches because its last item is taken as the end. For PCRE2 patterns the tool follows the documented meaning, and it adds `(*NO_AUTO_POSSESS)` where its own output could be affected.
 - With `i` and `v` together, V8 does not match the other case of `\q{k}` and `\p{ASCII}`, which the specification asks for. The tool follows the specification and says so in a note.
-- PCRE2 (10.49) ends a `\X` after one or two flag letters even when a combining mark follows. Java and the `regex` module keep the mark with the flag, as Unicode says.
+- PCRE2 (10.49) ends a `\X` after one or two flag letters even when a combining mark follows. Java and the `regex` module keep the mark with the flag, as Unicode says. In 10.43 it also joins two emoji that stand side by side.
 - V8 reports empty matches between the two halves of an emoji even with the `u` flag, which the specification does not allow. The tests ignore those.
 - Patterns are checked for validity by this tool's own parser for Python and PCRE2, and by the running engine for JavaScript. Limits that depend on how an engine was built, such as the size of a compiled pattern, are not checked.
 
