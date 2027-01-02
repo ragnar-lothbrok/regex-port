@@ -89,8 +89,8 @@ test('java: class names and case rules match the engine for every code point', {
       const cp = c.codePointAt(0)!;
       return (n.t === 'set' ? n.items.some((it) => itemMatches(it, cp)) !== n.neg : cp !== 10) !== (hits[i + 1]![offsets[k]!] === 1);
     });
-    // Unicode changes a few existing characters from version to version.
-    assert.ok(wrong.length <= 60 && wrong.every((c) => c > '\u02ff'), `${p} ${flags}: ${wrong.length} wrong, such as ${wrong.slice(0, 5)}`);
+    // Unicode changes a few existing characters from version to version. U+0295 moved between "lowercase letter" and "other letter".
+    assert.ok(wrong.length <= 60 && wrong.every((c) => c > '\u02ff' || c === '\u0295'), `${p} ${flags}: ${wrong.length} wrong, such as ${wrong.slice(0, 5)}`);
   });
 
   const known = every.filter((_, k) => !hits[0]![offsets[k]!]);
