@@ -3,8 +3,8 @@
  * used to find an input that shows a difference, and to preview Python and
  * PCRE2 matches in the browser. The tests compare it with the real engines.
  */
-import { type Node, type Parsed, type SetItem } from './ast.ts';
-import { captures, len } from './analyse.ts';
+import { type Node, type Parsed, type SetItem, some } from './ast.ts';
+import { captures, groupBodies, len } from './analyse.ts';
 import { itemMatches, variants } from './charset.ts';
 
 /** Where a match or a group lies in the text, or null for a group that did not take part. */
@@ -30,11 +30,13 @@ class Matcher {
   limit: number;
   end = 0;
   js: boolean;
+  groups: Map<number, Node>;
 
   constructor(parsed: Parsed, input: string, limit: number) {
     this.parsed = parsed;
     this.limit = limit;
     this.js = parsed.flavour === 'js';
+    this.groups = groupBodies(parsed.node).set(0, parsed.node);
     if (parsed.unit === 'utf16') {
       for (let i = 0; i < input.length; i++) this.push(input.charCodeAt(i), i);
     } else {
@@ -154,7 +156,34 @@ class Matcher {
         return this.m(caps[n.n] ? n.yes : n.no, pos, caps, back, k);
       case 'quant':
         return this.quant(n, pos, caps, back, k);
+      case 'call': // groups set during the call get their old text back
+        return this.m(this.calledGroup(n.n), pos, caps, back, (p) => k(p, caps));
+      case 'keep': {
+        const next = caps.slice();
+        next[0] = [pos, pos];
+        return k(pos, next);
+      }
+      case 'grapheme': {
+        const size = this.graphemeAt(pos);
+        return size ? k(pos + size, caps) : null;
+      }
+      case 'verb':
+        throw new NotSimulated('The simulator does not know control verbs.');
     }
+  }
+
+  /** A call to a group sets that group as well, as the text inside it may refer to it. */
+  calledGroup(n: number): Node {
+    const body = this.groups.get(n)!;
+    return n === 0 ? body : { t: 'group', n, name: null, body };
+  }
+
+  graphemeAt(pos: number): number {
+    if (pos >= this.text.length) return 0;
+    const rest = String.fromCodePoint(...this.text.slice(pos, pos + 200));
+    const [first] = new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(rest);
+    // PCRE2 ends the character after a pair of flag letters, whatever follows.
+    return /^\p{RI}{2}/u.test(rest) ? 2 : [...first!.segment].length;
   }
 
   once(n: Node, pos: number, caps: Caps, back: boolean): { pos: number; caps: Caps } | null {
@@ -258,9 +287,10 @@ class Matcher {
   at(pos: number, notEmpty: boolean): Caps | null {
     const start: Extent[] = Array.from({ length: this.parsed.groupCount + 1 }, () => null);
     return this.m(this.parsed.node, pos, start, false, (p, c) => {
-      if (notEmpty && p === pos) return null;
+      const from = c[0]?.[0] ?? pos; // moved by \K
+      if (notEmpty && p === from && from === pos) return null;
       const out = c.slice();
-      out[0] = [pos, p];
+      out[0] = [from, p];
       return out;
     });
   }
@@ -301,6 +331,7 @@ const utf8 = (cp: number): number[] => {
 /** All matches of a parsed pattern. Throws StepLimit when the work gets too large, or NotSimulated. */
 export const simulate = (parsed: Parsed, input: string, options: { limit?: number; firstOnly?: boolean } = {}): Match[] => {
   if (parsed.notes.some((n) => n.kind === 'cannot')) throw new NotSimulated('The simulator does not support this pattern.');
+  if (some(parsed.node, (n) => n.t === 'keep') && some(parsed.node, (n) => n.t === 'call')) throw new NotSimulated('The simulator does not know \\K together with a call.');
   const m = new Matcher(parsed, input, options.limit ?? 200_000);
 
   m.index.push(input.length);

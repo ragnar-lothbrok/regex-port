@@ -5,7 +5,7 @@
  * when a converted pattern does not compile, or when the simulator disagrees
  * with the real engine.
  */
-import { type Conversion, type Flavour, type Match, type Parsed, RegexSyntaxError, StepLimit, type Target, convert, parse, simulate } from '../src/index.ts';
+import { type Conversion, type Flavour, type Match, NotSimulated, type Parsed, RegexSyntaxError, StepLimit, type Target, convert, parse, simulate } from '../src/index.ts';
 import { canRead } from '../src/ast.ts';
 import { align, random, sample } from '../src/witness.ts';
 import { type Job, type Result, hasJava, hasPyRegex, needsPlainPcre, round, run, versions } from './harness.ts';
@@ -23,10 +23,21 @@ const generator = (flavour: Flavour, rnd: () => number) => {
   let names: string[] = [];
   const chars = ['a', 'b', 'c', 'k', 's', 'i', '1', '_', ' ', '-', '\\n', '\\t', '\\.', '\\r', 'é', 'K', '\\x41', 'ß', ',', '\\-', '#', '/', '"', js || !pcre ? '\\u2028' : '\\x{2028}', '😀'];
   const esc = ['\\d', '\\w', '\\s', '\\D', '\\W', '\\S', ...(pcre ? ['\\h', '\\v', '\\H', '\\V'] : [])];
+  let sets = false; // this pattern has the v flag
+  /** A class with the v flag: a union, or operands joined by && or --. */
+  const vSet = (d: number): string => {
+    const single = [() => pick(['a', 'k', 's', 'b', '1', '_', 'é', '\\n', '\\]', '\\-', '\\&', '\\u{1F600}']), () => pick(esc), () => pick(['\\p{L}', '\\p{Nd}', '\\P{L}', '\\p{Script=Greek}']), () => pick(['\\q{ab|a}', '\\q{1}', '\\q{ss|a|}', '\\q{abc|b_}']), ...(d > 0 ? [() => vSet(d - 1), () => vSet(d - 1)] : [])];
+    const n = 1 + Math.floor(rnd() * 3);
+    const op = pick(['', '', '--', '&&']);
+    const parts = Array.from({ length: n }, () => pick(op ? single : [...single, () => pick(['a-c', 'a-z', 'A-Z', '0-9', 'à-ý'])])());
+    const s = parts.join(op);
+    return `[${rnd() < 0.25 && !s.includes('\\q') ? '^' : ''}${s}]`;
+  };
   const cls = (): string => {
+    if (sets) return vSet(2);
     const n = 1 + Math.floor(rnd() * 3);
     let s = '';
-    for (let i = 0; i < n; i++) s += pick([() => pick(['a-c', 'a-z', 'A-Z', '0-9', 'k', 's', 'b', '1', '_', '.', 'é', '\\n', '\\]', '\\\\', 'à-ý', '^', '&', '[' , ' ']), () => pick(esc), ...(pcre ? [() => pick(['[:alpha:]', '[:digit:]', '[:^space:]', '[:word:]', '[:lower:]', '[:punct:]'])] : [])])();
+    for (let i = 0; i < n; i++) s += pick([() => pick(['a-c', 'a-z', 'A-Z', '0-9', 'k', 's', 'b', '1', '_', '.', 'é', '\\n', '\\]', '\\\\', 'à-ý', '^', '&', '[' , ' ']), () => pick(esc), ...(pcre ? [() => pick(['[:alpha:]', '[:digit:]', '[:^space:]', '[:word:]', '[:lower:]', '[:punct:]', '[:alnum:]', '[:xdigit:]', '[:print:]', '[:upper:]'])] : [])])();
     return `[${rnd() < 0.3 ? '^' : s.startsWith('^') ? 'x' : ''}${s}]`;
   };
   const atom = (d: number): string => {
@@ -52,7 +63,8 @@ const generator = (flavour: Flavour, rnd: () => number) => {
     }
     if (r < 0.96 && !js) return `(?${pick(['i', 's', 'm', 'i', 'im'])}${rnd() < 0.3 ? '-' + pick(['s', 'i']) : ''}:${alt(d - 1)})`.replace(/\?(i|s|m|im)-\1/, '?$1');
     if (r < 0.975 && !js && closed.length) return `(?(${pick(closed)})${pick(chars)}|${pick(chars)})`;
-    if (pcre && rnd() < 0.5) return pick(['\\R', '\\N', '\\p{L}', '\\p{Lu}', '\\P{Nd}', '\\Qa.b\\E', '(?i)', '(?s)']);
+    if (pcre && rnd() < 0.3) return pick([() => `(?${1 + Math.floor(rnd() * (groups + 1))})`, () => `(?${1 + Math.floor(rnd() * Math.max(groups, 1))})`, () => '(?R)?', () => '\\X', () => '\\K', () => (groups++, closed.push(groups), '(?|(a)|(b))'), () => pick(['(*F)', '(*SKIP)', '(*PRUNE)'])])();
+    if (pcre && rnd() < 0.5) return pick(['\\R', '\\N', '\\p{L}', '\\p{Lu}', '\\P{Nd}', '\\Qa.b\\E', '(?i)', '(?s)', '(?a)']);
     return pick(chars);
   };
   const zero = (d: number): string =>
@@ -68,7 +80,7 @@ const generator = (flavour: Flavour, rnd: () => number) => {
       }
       const before = groups;
       let a = atom(d);
-      if (rnd() < 0.35 && !/^\(\?[is]\)$/.test(a) && before >= 0) a += quant();
+      if (rnd() < 0.35 && !/^\(\?[ias]\)$/.test(a) && before >= 0) a += quant();
       s += a;
     }
     return s;
@@ -82,11 +94,12 @@ const generator = (flavour: Flavour, rnd: () => number) => {
     groups = 0;
     closed = [];
     names = [];
+    sets = js && rnd() < 0.2;
     const pattern = alt(3);
     const letters = js ? ['i', 'm', 's', 'u', 'u', 'y'] : flavour === 'python' ? ['i', 'm', 's', 'a', 'x'] : ['i', 'm', 's', 'u', 'u', 'u', 'D', 'U', 'A', 'x'];
     let flags = '';
     for (const f of letters) if (!flags.includes(f) && rnd() < (f === 'u' ? 0.5 : f === 'i' ? 0.35 : f === 'x' || f === 'U' || f === 'A' || f === 'y' ? 0.06 : 0.2)) flags += f;
-    return { pattern, flags };
+    return { pattern, flags: sets ? `${flags.replace('u', '')}v` : flags };
   };
 };
 
@@ -139,20 +152,24 @@ export const check = (cases: { from: Flavour; pattern: string; flags: string; in
         simulate(p, s, { limit: 20_000 });
         return true;
       } catch (e) {
+        if (e instanceof NotSimulated) return true;
         if (e instanceof StepLimit) return false;
         throw e;
       }
     };
-    const list = [...inputs].filter((s) => !(oldPython && s === '' && c.from === 'python' && c.pattern.includes('\\B')) && (!known || quick(src, s)) && !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s));
+    // PCRE2 (10.49) does not add a combining mark to a flag emoji, and goes back over \\X* in whole characters even when the match began inside one.
+    const markedFlag = (s: string) => src.flavour === 'pcre2' && /\\X/.test(c.pattern) && /\p{RI}[\p{M}\u200d]|\u200d/u.test(s) && !c.inputs?.includes(s);
+    const quirk = src.notes.some((n) => n.code === 'v-ignore-case'); // V8 differs from the specification here, and the simulator follows the latter
+    const list = [...inputs].filter((s) => !markedFlag(s) && !(oldPython && s === '' && c.from === 'python' && c.pattern.includes('\\B')) && (!known || quick(src, s)) && !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s));
     const sourceAt = list.map((input) => add({ flavour: c.from, pattern: c.pattern, flags: c.flags, input, noAutoPossess: needsPlainPcre(c.from, c.pattern) }));
 
-    if (known)
+    if (known && !quirk)
       list.forEach((input, i) => {
         let sim: string;
         try {
           sim = text(simulate(src, input));
         } catch (e) {
-          if (e instanceof StepLimit) return;
+          if (e instanceof StepLimit || e instanceof NotSimulated) return;
           throw e;
         }
         after.push((r) => {

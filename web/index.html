@@ -3,42 +3,80 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>regex-port: convert a regex between JavaScript, Python and PCRE2, or to Java and Python's regex module</title>
-<meta name="description" content="Convert a regex between JavaScript, Python re and PCRE2, or to Java or Python's regex module, and see where the behaviour differs. Runs in your browser.">
+<title>Regex converter: JavaScript, Python, PCRE2 and Java</title>
+<meta name="description" content="Convert a regex from Python to JavaScript, PCRE2 (PHP) or Java, or back, and see exactly where its meaning changes. Free, and it runs in your browser.">
+<link rel="canonical" href="https://ragnar-lothbrok.github.io/regex-port/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="regex-port">
+<meta property="og:title" content="Regex converter: JavaScript, Python, PCRE2 and Java">
+<meta property="og:description" content="Convert a regex from Python to JavaScript, PCRE2 (PHP) or Java, or back, and see exactly where its meaning changes. Free, and it runs in your browser.">
+<meta property="og:url" content="https://ragnar-lothbrok.github.io/regex-port/">
+<meta property="og:image" content="https://ragnar-lothbrok.github.io/regex-port/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="An open phrasebook: a Python regex on the left page, the same regex for JavaScript on the right, with a numbered stamp where the meaning changes">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Regex converter: JavaScript, Python, PCRE2 and Java">
+<meta name="twitter:description" content="Convert a regex from Python to JavaScript, PCRE2 (PHP) or Java, or back, and see exactly where its meaning changes. Free, and it runs in your browser.">
+<meta name="twitter:image" content="https://ragnar-lothbrok.github.io/regex-port/preview.png">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="docs/theme.css">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
+<script src="docs/theme.js" defer></script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  "name": "regex-port",
+  "url": "https://ragnar-lothbrok.github.io/regex-port/",
+  "description": "Converts a regular expression between JavaScript, Python re and PCRE2, or to Java and Python's regex module, and shows where the behaviour differs.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Any, in a web browser",
+  "isAccessibleForFree": true,
+  "license": "https://opensource.org/license/mit",
+  "sameAs": "https://github.com/ragnar-lothbrok/regex-port"
+}
+</script>
 </head>
 <body>
-<header class="top">
-  <div>
-    <h1>regex-port</h1>
-    <p>Move a regex between JavaScript, Python and PCRE2, or to Java or Python's regex module, and see what changes on the way.</p>
-  </div>
-  <a href="https://github.com/ragnar-lothbrok/regex-port">Source on GitHub</a>
+<header class="top cover">
+  <p class="name">regex-port</p>
+  <h1>Regex converter: JavaScript, Python, PCRE2</h1>
+  <p class="lead">A phrasebook for regular expressions. The same pattern on two facing pages, with a stamp where its meaning changes. Java and Python's <code>regex</code> module work as targets too.</p>
+  <nav aria-label="Site">
+    <a href="docs/">Documentation</a>
+    <a href="https://github.com/ragnar-lothbrok/regex-port">Source on GitHub</a>
+    <button type="button" class="theme-switch" hidden>Dark pages</button>
+  </nav>
 </header>
 
-<main>
-  <section class="examples" aria-label="Examples">
-    <span>Try:</span>
-    <div id="examples"></div>
-  </section>
+<section class="tabs cover" aria-label="Examples">
+  <span>Try a phrase:</span>
+  <div id="examples"></div>
+</section>
 
-  <div class="columns">
-    <section class="panel" aria-labelledby="from-title">
-      <div class="panel-head">
-        <h2 id="from-title">Source</h2>
-        <select id="from" aria-label="Source flavour"></select>
+<main class="book">
+  <div class="spread first-spread">
+    <section class="leaf" aria-labelledby="from-title">
+      <div class="leaf-head">
+        <div class="pick">
+          <h2 id="from-title">Source</h2>
+          <select id="from" aria-label="Source flavour"></select>
+        </div>
       </div>
       <label for="pattern">Pattern</label>
-      <textarea id="pattern" class="code" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+      <div id="sentence" class="sentence-box">
+        <div id="marks" class="sentence marks" aria-hidden="true"></div>
+        <textarea id="pattern" class="sentence" rows="1" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Type or paste a pattern" aria-describedby="error"></textarea>
+      </div>
+      <p id="error" class="error" role="alert" hidden></p>
       <fieldset>
         <legend>Flags</legend>
         <div id="flags" class="flags"></div>
       </fieldset>
       <label for="replacement">Replacement string <span class="soft">(optional)</span></label>
-      <input id="replacement" class="code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">
-      <p id="error" class="error" role="alert" hidden></p>
+      <input id="replacement" class="field code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">
     </section>
 
     <button id="swap" type="button" class="swap" title="Swap source and target">
@@ -46,34 +84,73 @@
       <span>Swap</span>
     </button>
 
-    <section class="panel" aria-labelledby="to-title">
-      <div class="panel-head">
-        <h2 id="to-title">Converted</h2>
-        <select id="to" aria-label="Target flavour"></select>
+    <section class="leaf" aria-labelledby="to-title">
+      <div class="leaf-head">
+        <div class="pick">
+          <h2 id="to-title">Converted</h2>
+          <select id="to" aria-label="Target flavour"></select>
+        </div>
+        <p id="verdict-stamp" class="stamp wait">Reading…</p>
       </div>
       <div id="output" aria-live="polite"></div>
     </section>
   </div>
 
-  <section aria-labelledby="notes-title">
+  <section class="under" aria-labelledby="notes-title">
     <h2 id="notes-title">What changed</h2>
-    <div id="notes" class="notes"></div>
+    <ol id="notes" class="notes"></ol>
     <p id="backtracking" class="backtracking" aria-live="polite"></p>
   </section>
 
-  <section aria-labelledby="matches-title">
-    <h2 id="matches-title">Compare matches</h2>
-    <label for="text">Sample text</label>
-    <textarea id="text" class="code" rows="4" spellcheck="false"></textarea>
-    <p id="verdict" class="verdict" aria-live="polite"></p>
-    <div class="columns even">
-      <div id="matches-from" class="panel result"></div>
-      <div id="matches-to" class="panel result"></div>
+  <section class="try" aria-labelledby="matches-title">
+    <div class="under">
+      <h2 id="matches-title">Compare matches</h2>
+      <label for="text">Sample text</label>
+      <textarea id="text" class="field code" rows="3" spellcheck="false"></textarea>
+      <p id="verdict" class="verdict" aria-live="polite"></p>
+    </div>
+    <div class="spread">
+      <div id="matches-from" class="leaf result"></div>
+      <div id="matches-to" class="leaf result"></div>
     </div>
   </section>
+
+  <div class="back">
+    <section aria-labelledby="about-title">
+      <h2 id="about-title">What this regex converter does</h2>
+      <p>Most regular expressions look the same in every language, so people copy them across. Many then match something slightly different, and nothing reports an error. This page reads your pattern by the rules of the language it came from and writes one that matches the same text in the other language. Where that is not possible, it says so and shows an example.</p>
+      <h3>Who it is for</h3>
+      <ul>
+        <li>Developers who share validation rules between a browser front end and a Python or PHP back end.</li>
+        <li>People who port code from one language to another.</li>
+        <li>Anyone who keeps one pattern in several places, such as an nginx rule and an application check.</li>
+      </ul>
+      <h3>How to use it</h3>
+      <ol>
+        <li>Choose the language your regex comes from on the left page, and the one you need on the right.</li>
+        <li>Type or paste the pattern, and switch its flags on.</li>
+        <li>Read the numbered notes. Each number is stamped on the part of the pattern it is about.</li>
+        <li>Copy the code, and try both patterns on your own text under "Compare matches".</li>
+      </ol>
+      <p>There is also a <a href="docs/cli.html">command line tool</a> for whole files of patterns, and a <a href="docs/api.html">JavaScript library</a>.</p>
+    </section>
+    <section aria-labelledby="questions-title">
+      <h2 id="questions-title">Questions people ask</h2>
+      <h3>Are Python and JavaScript regex the same?</h3>
+      <p>No. In Python <code>$</code> also matches just before a final newline, and <code>\d</code> matches digits from every script. In JavaScript neither is true. Named groups are written <code>(?P&lt;name&gt;...)</code> in Python and <code>(?&lt;name&gt;...)</code> in JavaScript.</p>
+      <h3>Which one do I choose for PHP or nginx?</h3>
+      <p>PCRE2. PHP, nginx and <code>grep -P</code> all use that engine. The result is written with slashes and flags, ready for <code>preg_match</code>.</p>
+      <h3>Why does it say a pattern cannot be converted?</h3>
+      <p>Some things have no equivalent, such as recursion in JavaScript. You then get the reason and no pattern, because one that compiles but matches something else would be worse.</p>
+      <h3>Can I convert a Java regex to Python?</h3>
+      <p>Not yet. Java and Python's <code>regex</code> module can be written but not read, so they are offered on the right page only.</p>
+      <h3>Is my pattern sent to a server?</h3>
+      <p>No. Everything runs in your browser. The page uses no cookies and stores nothing. The address bar holds what you typed after the <code>#</code>, so that you can share a link, and browsers do not send that part to a server.</p>
+    </section>
+  </div>
 </main>
 
-<footer>
+<footer class="cover">
   <p>Everything runs in your browser; nothing you type is sent anywhere. JavaScript matches come from your browser's own engine. Python and PCRE2 matches come from a simulator that is tested against the real engines. Java and regex module matches are not shown.</p>
   <p>Backtracking check by <a href="https://makenowjust-labs.github.io/recheck/">recheck</a>. <a href="docs/">Documentation</a>. <a href="THIRD_PARTY_LICENSES.txt">Licences</a>.</p>
 </footer>

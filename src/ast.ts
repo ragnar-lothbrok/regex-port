@@ -57,7 +57,16 @@ export type Node = (
   | { t: 'backref'; n: number; i: Fold | null }
   | { t: 'cond'; n: number; yes: Node; no: Node }
   | { t: 'seq'; items: Node[] }
-  | { t: 'alt'; items: Node[] }
+  /** `reset`: PCRE2's (?|...), where each alternative starts from the same group number. */
+  | { t: 'alt'; items: Node[]; reset?: boolean }
+  /** PCRE2: match group n again, or the whole pattern for 0. What the call captures is forgotten afterwards. */
+  | { t: 'call'; n: number }
+  /** PCRE2's \K: the reported match starts here. */
+  | { t: 'keep' }
+  /** One user-visible character, written \X. */
+  | { t: 'grapheme' }
+  /** PCRE2's (*SKIP) and (*PRUNE): no going back past this point. */
+  | { t: 'verb'; k: 'SKIP' | 'PRUNE' }
 ) & {
   /** Where this piece was written in the source pattern: start and end index. */
   span?: Span;
@@ -98,6 +107,8 @@ export type Parsed = {
   node: Node;
   groupCount: number;
   names: Map<string, number>;
+  /** Names that several groups share, with all their numbers. `names` has the first. */
+  shared: Map<string, number[]>;
   unit: Unit;
   /** Matches must start exactly where the search starts. */
   sticky: boolean;
@@ -136,6 +147,13 @@ export const walk = (n: Node, visit: (n: Node) => void): void => {
 };
 
 export const some = (n: Node, test: (n: Node) => boolean): boolean => test(n) || children(n).some((c) => some(c, test));
+
+/** True when no match can set both groups, because they sit in different alternatives of the same choice. */
+export const eitherOr = (root: Node, a: number, b: number): boolean => {
+  const has = (n: Node, g: number) => some(n, (x) => x.t === 'group' && x.n === g);
+  const both = children(root).find((c) => has(c, a) && has(c, b));
+  return both ? eitherOr(both, a, b) : root.t === 'alt';
+};
 
 export const seq = (items: Node[]): Node => {
   const flat = items.flatMap((x) => (x.t === 'seq' ? x.items : x.t === 'empty' ? [] : [x]));

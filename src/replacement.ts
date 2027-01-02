@@ -1,5 +1,5 @@
 /** Translates replacement strings: "$1" in JavaScript, "\1" in Python, "${1}" in PCRE2. */
-import { type Flavour, type Parsed, RegexSyntaxError, type Target } from './ast.ts';
+import { type Flavour, type Parsed, RegexSyntaxError, type Target, eitherOr } from './ast.ts';
 import { type Draft, flavourName } from './generate.ts';
 
 export type Piece = { t: 'text'; s: string } | { t: 'group'; n: number } | { t: 'before' } | { t: 'after' } | { t: 'input' };
@@ -16,7 +16,16 @@ export const parseReplacement = (src: string, flavour: Flavour, parsed: Parsed):
     if (n > total) throw new RegexSyntaxError(`The replacement refers to group ${n}, which does not exist`, at);
     out.push({ t: 'group', n });
   };
+  /** A name that several groups share stands for the one that matched, and the others add nothing. */
+  const shared = (name: string, at: number): boolean => {
+    const all = parsed.shared.get(name);
+    if (!all) return false;
+    if (!all.every((a, k) => all.slice(k + 1).every((b) => eitherOr(parsed.node, a, b)))) throw new RegexSyntaxError(`The replacement uses "${name}", and more than one group with that name can match. Use a group number`, at);
+    for (const n of all) out.push({ t: 'group', n });
+    return true;
+  };
   const named = (name: string, at: number) => {
+    if (shared(name, at)) return;
     const n = parsed.names.get(name);
     if (n === undefined) throw new RegexSyntaxError(`The replacement refers to an unknown group "${name}"`, at);
     out.push({ t: 'group', n });
@@ -51,7 +60,7 @@ export const parseReplacement = (src: string, flavour: Flavour, parsed: Parsed):
         }
       } else if (parsed.names.size && (m = take(/^\$<([^>]*)>/))) {
         const n = parsed.names.get(m[1]!);
-        if (n !== undefined) out.push({ t: 'group', n }); // unknown names give an empty string
+        if (!shared(m[1]!, at) && n !== undefined) out.push({ t: 'group', n }); // unknown names give an empty string
       } else {
         text('$');
         i++;

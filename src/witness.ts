@@ -1,4 +1,5 @@
 /** Searches for a short input on which two parsed patterns disagree. */
+import { groupBodies } from './analyse.ts';
 import { type Node, type Parsed } from './ast.ts';
 import { itemMatches, variants } from './charset.ts';
 import { type Match, simulate } from './simulate.ts';
@@ -17,6 +18,8 @@ const POOL = [...'ab1_- .,xXkK\n\r\té٣ßſ\u212Aİı😀\u{1D400}\u0301\u2028\
 export const sample = (root: Node, rnd: () => number): string => {
   const groups = new Map<number, string>();
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
+  const bodies = groupBodies(root);
+  let depth = 0;
   const go = (n: Node): string => {
     switch (n.t) {
       case 'char':
@@ -54,6 +57,15 @@ export const sample = (root: Node, rnd: () => number): string => {
         return groups.get(n.n) ?? '';
       case 'cond':
         return go(rnd() < 0.5 ? n.yes : n.no);
+      case 'call': {
+        if (depth > 3) return '';
+        depth++;
+        const s = go(bodies.get(n.n) ?? root);
+        depth--;
+        return s;
+      }
+      case 'grapheme':
+        return pick(['e\u0301', '\r\n', 'a', '\u{1F469}\u200d\u{1F467}', '\u{1F1EE}\u{1F1F3}']);
       case 'seq':
         return n.items.map(go).join('');
       case 'alt':

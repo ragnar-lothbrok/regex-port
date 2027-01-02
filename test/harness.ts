@@ -28,10 +28,10 @@ export const round = (x: number): number => Math.round(x * 1000) / 1000;
 
 /**
  * PCRE2's auto-possessify step is meant to be an invisible speed-up, but it
- * changes results for \R and for some atomic groups (see the README). Source
+ * changes results for \R, for some atomic groups and for recursion (see the README). Source
  * patterns that use those are run without it, which gives the documented result.
  */
-export const needsPlainPcre = (flavour: Target, pattern: string): boolean => flavour === 'pcre2' && /\\[RNhv]|\(\?>|[+*?}]\+/i.test(pattern);
+export const needsPlainPcre = (flavour: Target, pattern: string): boolean => flavour === 'pcre2' && /\\[RNhv]|\(\?>|[+*?}]\+|\(\?(R|[+-]?\d+\)|&|P>)|\\g[<']/i.test(pattern);
 
 const runJs = (j: Job): Result => {
   try {

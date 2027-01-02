@@ -1,6 +1,6 @@
 /** Writes a pattern tree in the target flavour. */
-import { type EscMode, type Fold, type Node, type Note, type Parsed, type SetItem, type Span, type Target, children, seq, some, walk } from './ast.ts';
-import { alwaysSet, canBacktrack, captures, hasCapture, len, mayPreferEmpty, nullable, pcreLookbehindError, textKind } from './analyse.ts';
+import { type EscMode, type Fold, type Node, type Note, type Parsed, type Prop, type SetItem, type Span, type Target, children, eitherOr, seq, some, walk } from './ast.ts';
+import { alwaysSet, canBacktrack, captures, groupBodies, hasCapture, len, mayPreferEmpty, nullable, pcreLookbehindError, textKind } from './analyse.ts';
 import { type Range, MAX_CP, closeOver, complement, escContents, firstDifference, itemMatches, jsPropName, normalise, propRegex, variants } from './charset.ts';
 import { javaProp, pcreProp } from './props.ts';
 
@@ -73,6 +73,8 @@ class Generator {
   cfg: Config;
   target: Target;
   base = false;
+  /** The tree as it was parsed, before calls were written out. */
+  source: Node;
   notes = new Map<string, Draft>();
   groupMap: number[] = [0];
   outGroups = 0;
@@ -85,15 +87,16 @@ class Generator {
   crossJs: boolean;
 
   constructor(parsed: Parsed, cfg: Config) {
-    this.parsed = parsed;
     this.cfg = cfg;
     this.target = cfg.target;
+    this.source = parsed.node;
+    this.parsed = parsed = this.writeOutCalls(parsed);
     this.crossJs = (parsed.flavour === 'js') !== (cfg.target === 'js');
     walk(parsed.node, (n) => {
       if (n.t === 'dot') this.dots.add(n.excl);
       if (n.t === 'assert' && (n.k === 'bolLf' || n.k === 'eolLf' || n.k === 'bolPcre')) this.usesMultiline = true;
-      if (n.t === 'group') this.bodies.set(n.n, n.body);
     });
+    this.bodies = groupBodies(parsed.node);
     if (cfg.target === 'js') this.usesMultiline = false;
     if (cfg.target === 'java' && !cfg.wide) throw new WrongConfig(); // Java is written one way only
     if (cfg.target === 'python' && !cfg.wide && some(parsed.node, (n) => (n.t === 'set' && n.items.some((x) => x.t === 'esc' && 'dw'.includes(x.k) && x.mode !== 'ascii')) || (n.t === 'wordb' && n.mode !== 'ascii'))) throw new WrongConfig();
@@ -151,6 +154,11 @@ class Generator {
     this.outGroups = 0;
     this.helperAt = [];
     this.usesModifiers = false;
+    for (const d of this.early) {
+      const known = this.notes.get(d.code);
+      if (known) known.spans?.push(...(d.spans ?? []));
+      else this.notes.set(d.code, { ...d, ...(d.spans ? { spans: [...d.spans] } : {}) });
+    }
     this.names = new Map(); // so that a renamed group is reported in this pass too
     this.astralBehind = false;
     const top = this.gen(this.parsed.node, false, new Set());
@@ -201,6 +209,7 @@ class Generator {
         this.safe('auto-possess', 'PCRE2 (seen in 10.49) can miss matches when an optional atomic or possessive group follows a repeat. (*NO_AUTO_POSSESS) switches off the optimisation that causes it.');
         text = `(*NO_AUTO_POSSESS)${text}`;
       }
+      if (this.parsed.shared.size) flags += 'J';
       if (this.parsed.sticky) flags += 'A';
     }
     return { pattern: text, flags, notes: [...this.notes.values()].map((d) => (d.spans ? { ...d, spans: tidy(d.spans) } : d)), groups: this.groupMap, names: this.names, sticky: this.parsed.sticky, wide: this.cfg.wide };
@@ -264,13 +273,22 @@ class Generator {
    */
   gen(n: Node, follow: boolean, set: Set<number>): Out {
     const outer = this.where;
+    const { nested, sealed } = this;
     if (n.span) this.where = n.span;
+    if (n.t !== 'seq' && n.t !== 'alt' && n.t !== 'verb') this.nested = true;
+    if (n.t === 'atomic' || (n.t === 'quant' && n.kind === 'possessive')) this.sealed = true;
     try {
       return this.write(n, follow, set);
     } finally {
       this.where = outer;
+      this.nested = nested;
+      this.sealed = sealed;
     }
   }
+
+  /** Inside any group, and inside one that is never gone back into. */
+  nested = false;
+  sealed = false;
 
   write(n: Node, follow: boolean, set: Set<number>): Out {
     switch (n.t) {
@@ -289,7 +307,24 @@ class Generator {
       case 'quant': return this.quant(n, follow, set);
       case 'backref': return this.backref(n, set);
       case 'cond': return this.cond(n, follow, set);
+      case 'call': // those another engine cannot run were replaced before this
+        return this.leaf(n.n === 0 ? '(?R)' : `(?${n.n})`);
+      case 'keep':
+        if (!this.rx) this.note('cannot', 'reset-start', `\\K moves the start of the match, and ${NAMES[this.target]} has nothing like it. Put a capture group around the part after it and read that group instead.`);
+        else if (this.sealed) this.note('cannot', 'reset-start', 'The regex module can report a wrong start when \\K sits inside an atomic group or a possessive repeat. Move the \\K out of it.');
+        return this.leaf('\\K', null, 'seq');
+      case 'grapheme':
+        if (!this.rx && !this.java) this.note('cannot', 'grapheme', `\\X stands for one user-visible character, such as a letter with its accents or an emoji made of several parts. ${NAMES[this.target]} has nothing like it${this.py ? '; the regex module does' : ''}.`);
+        if ((this.rx || (this.java && some(this.parsed.node, (x) => x.t === 'quant' && some(x, (y) => y.t === 'grapheme')))) && !(this.parsed.node.t === 'grapheme' || (this.parsed.node.t === 'quant' && this.parsed.node.body === n && this.parsed.node.min < 2)))
+          this.note('differs', 'grapheme-start', `PCRE2 and ${NAMES[this.target]} do not always agree when \\X starts in the middle of a user-visible character, for example after a "." that matched only the first part of an emoji. Text that is matched in whole characters is not affected.`, { pattern: this.rx ? '\\X.' : '(\\X*).?+ ', flags: 'u', input: this.rx ? '\u{1F469}\u200D\u{1F467}' : '\u{1F469}\u200D\u{1F467} a' });
+        return this.leaf('\\X');
+      case 'verb':
+        if (!this.rx) this.note('cannot', 'verb', `(*${n.k}) is a control verb that ${NAMES[this.target]} does not have.`);
+        else if (this.nested) this.note('cannot', 'verb', `Inside a group, the regex module and PCRE2 do not agree on what (*${n.k}) gives up. Only one outside every group can be converted.`);
+        else if (nullable(this.parsed.node)) this.note('differs', 'verb-empty', `Only when you look for all matches: after an empty match, the regex module stops at (*${n.k}), while PCRE2 goes on with the next character. The first match is not affected.`, { pattern: 'a*?(*PRUNE)', flags: 'u', input: 'ab' });
+        return this.leaf(`(*${n.k})`, null, 'seq');
       case 'alt': {
+        if (n.reset) return this.branchReset(n, follow, set);
         const { outs, need } = this.agree(n.items.map((x) => this.gen(x, follow, set)), false);
         return { text: outs.map((o) => o.text).join('|'), prec: 'alt', need };
       }
@@ -420,11 +455,27 @@ class Generator {
       else if (this.py) {
         if (it.prop.kind === 'gc' && it.prop.value === 'Nd') escs.push({ t: 'esc', k: 'd', mode: 'uni', neg: it.neg });
         else {
-          const rs = smallProp(it.prop.value, it);
-          if (rs) {
-            this.safe('property-expanded', `Python's re has no \\p{...}. \\p{${jsPropName(it.prop)}} is a short list, so its characters were written out (Unicode ${(globalThis as { process?: { versions?: { unicode?: string } } }).process?.versions?.unicode ?? 'data from your browser'}).`);
-            raw.push(...(it.neg ? complement(rs) : rs));
-          } else this.note('cannot', 'property', `Python's re has no \\p{...}, and \\p{${jsPropName(it.prop)}} is too long to write out. The third-party regex module supports it: convert to pyregex instead.`);
+          const name = jsPropName(it.prop);
+          const rs = propList(it.prop);
+          const long = rs && rs.length > 40;
+          if (!rs) this.note('cannot', 'property', `Python's re has no \\p{...}, and this tool does not know \\p{${name}}. The third-party regex module may: convert to pyregex instead.`);
+          else if (it.prop.kind === 'gc' && it.prop.value === 'L') {
+            // \w is exactly letters, numbers and "_", so letters are what is left of it.
+            const numbers = this.ranges(otherNumbers());
+            this.safe('property-letters', `Python's re has no \\p{L}. Its \\w is letters, numbers and "_", so the letters were written as \\w without the rest. If numbers such as "²" and "Ⅷ" cannot turn up in your text, [^\\W\\d_] is enough.`);
+            if (it.neg) inline.push(`\\W\\d_${numbers}`);
+            else apart.push(`[^\\W\\d_${numbers}]`);
+            if (!this.cfg.wide) throw new WrongConfig(); // \w has to be the full list
+          } else {
+            const number = it.prop.kind === 'gc' && it.prop.value === 'N' && !it.neg;
+            if (number) escs.push({ t: 'esc', k: 'd', mode: 'uni', neg: false }); // \d is the larger part of them
+            const listed = number ? otherNumbers() : it.neg ? complement(rs) : rs;
+            const unicode = (globalThis as { process?: { versions?: { unicode?: string } } }).process?.versions?.unicode ?? 'data from your browser';
+            if (long) this.safe('property-long', `Python's re has no \\p{...}, so the characters of \\p{${name}} were written out (Unicode ${unicode}). That is a long list. The third-party regex module knows the property itself: convert to pyregex for a short pattern.`);
+            else this.safe('property-expanded', `Python's re has no \\p{...}. \\p{${name}} is a short list, so its characters were written out (Unicode ${unicode}).`);
+            // JavaScript lets the other case of a listed letter match too.
+            raw.push(...(this.src === 'js' && i ? closeOver(listed, i) : listed));
+          }
         }
       } else if (this.js) {
         if (!this.cfg.wide) throw new WrongConfig();
@@ -547,6 +598,82 @@ class Generator {
     return this.leaf('.');
   }
 
+  // --- calls to a group ---
+
+  /** Engines without calls get the text of the group in place of the call, as long as it does not contain itself. */
+  writeOutCalls(parsed: Parsed): Parsed {
+    if (!some(parsed.node, (n) => n.t === 'call') || parsed.notes.some((n) => n.code === 'recursion-loop')) return parsed;
+    const groups = groupBodies(parsed.node).set(0, parsed.node);
+    const times = new Map<number, number>();
+    walk(parsed.node, (n) => { if (n.t === 'group') times.set(n.n, (times.get(n.n) ?? 0) + 1); });
+    const inBehind = new Set<number>();
+    walk(parsed.node, (n) => { if (n.t === 'look' && !n.ahead) for (const g of captures(n.body)) inBehind.add(g); });
+    const special = some(parsed.node, (n) => n.t === 'verb' || n.t === 'keep');
+    let size = 0;
+    const visit = (n: Node, inside: number[], behind: boolean): Node => {
+      if (n.t === 'call') {
+        // The regex module has calls of its own, but reads a lookbehind backwards and refuses a number that two groups share.
+        if (this.rx && !behind && !inBehind.has(n.n) && !special && (times.get(n.n) ?? 1) === 1 && !(n.n === 0 && parsed.sticky)) return n;
+        if (!inside.length) this.callAt = n.span;
+        const problem = this.callProblem(n, groups.get(n.n)!, inside, special);
+        if (problem) {
+          this.early.push({ kind: 'cannot', code: 'recursion', message: problem, ...(n.span ? { spans: [n.span] } : {}) });
+          return { t: 'empty' };
+        }
+        const copy = visit(uncaptured(groups.get(n.n)!), [...inside, n.n], behind);
+        if (!this.rx) this.early.push({ kind: 'safe', code: 'call-written-out', message: `${NAMES[this.target]} cannot call a group again, so the text of the group was repeated where it was called.`, ...(n.span ? { spans: [n.span] } : {}) });
+        return { ...copy, ...(n.span ? { span: n.span } : {}) };
+      }
+      if (inside.length && ++size > 5000) {
+        if (!this.early.some((d) => d.code === 'call-size')) this.early.push({ kind: 'cannot', code: 'call-size', message: 'Writing out the calls in this pattern would make it far too long.' });
+        return { t: 'empty' };
+      }
+      switch (n.t) {
+        case 'group':
+        case 'atomic':
+        case 'quant':
+          return { ...n, body: visit(n.body, inside, behind) };
+        case 'look':
+          return { ...n, body: visit(n.body, inside, behind || !n.ahead) };
+        case 'cond':
+          return { ...n, yes: visit(n.yes, inside, behind), no: visit(n.no, inside, behind) };
+        case 'seq':
+        case 'alt':
+          return { ...n, items: n.items.map((x) => visit(x, inside, behind)) };
+        default:
+          return n;
+      }
+    };
+    return { ...parsed, node: visit(parsed.node, [], false) };
+  }
+  early: Draft[] = [];
+  callAt: Span | undefined;
+
+  callProblem(call: Extract<Node, { t: 'call' }>, body: Node, inside: number[], special: boolean): string | null {
+    const T = NAMES[this.target];
+    const { n } = call;
+    const reaches = (from: number, seen: Set<number>): boolean => {
+      let hit = false;
+      walk(from === 0 ? this.source : groupBodies(this.source).get(from)!, (x) => {
+        if (x.t !== 'call' || hit) return;
+        if (x.n === n) hit = true;
+        else if (!seen.has(x.n)) {
+          seen.add(x.n);
+          hit = reaches(x.n, seen);
+        }
+      });
+      return hit;
+    };
+    if (n === 0 || reaches(n, new Set())) return `This pattern calls itself, which ${T} ${this.rx ? 'cannot do here' : 'cannot do. Python\'s regex module can: convert to pyregex instead'}.`;
+    const own = new Set([n, ...captures(body)]);
+    if (some(body, (x) => (x.t === 'backref' || x.t === 'cond') && own.has(x.n))) return `The called group refers to its own captures, so its text cannot simply be repeated for ${T}.`;
+    // Called before the group it refers to is complete.
+    const open = new Set<number>();
+    walk(this.source, (x) => { if (x.t === 'group' && !(x.span && this.callAt && x.span[1] <= this.callAt[0])) open.add(x.n); });
+    if (some(body, (x) => (x.t === 'backref' || x.t === 'cond') && open.has(x.n))) return `The called group refers to a group that is not complete where the call stands, so its text cannot be repeated for ${T}.`;
+    return special ? `Calls together with \\K or a control verb cannot be converted for ${T}.` : null;
+  }
+
   // --- anchors ---
 
   assert(k: Extract<Node, { t: 'assert' }>['k'], follow: boolean): Out {
@@ -644,14 +771,46 @@ class Generator {
     this.groupMap[n.n] = no;
     let open = '(';
     if (n.name !== null) {
-      const name = this.outName(n.name);
+      const name = this.outName(n.name, n.n);
       open = this.py || this.rx ? `(?P<${name}>` : `(?<${name}>`;
     }
     const b = this.gen(n.body, follow, set);
     return { text: `${open}${b.text})`, prec: 'atom', need: b.need };
   }
 
-  outName(name: string): string {
+  /** (?|...): each alternative numbers its groups from the same place. */
+  branchReset(n: Extract<Node, { t: 'alt' }>, follow: boolean, set: Set<number>): Out {
+    if (!this.rx) this.note('cannot', 'branch-reset', `In (?|...) the alternatives share their group numbers, and ${NAMES[this.target]} cannot do that. Use (?:...) and read whichever group matched.`);
+    const from = this.outGroups;
+    let most = from;
+    const parts = n.items.map((x) => {
+      this.outGroups = from;
+      const o = this.gen(x, follow, set);
+      most = Math.max(most, this.outGroups);
+      return o;
+    });
+    this.outGroups = most;
+    const { outs, need } = this.agree(parts, false);
+    return { text: `(?|${outs.map((o) => o.text).join('|')})`, prec: 'atom', need };
+  }
+
+  outName(name: string, group: number): string {
+    const all = this.parsed.shared.get(name);
+    if (all && all[0] !== group) {
+      if (this.pcre) {
+        this.safe('duplicate-name', 'Several groups have the same name. PCRE2 allows that with the J flag.');
+        return this.outName(name, all[0]!);
+      }
+      if (this.js && all.every((a, k) => all.slice(k + 1).every((b) => eitherOr(this.parsed.node, a, b)))) {
+        this.safe('duplicate-name', 'Several groups have the same name. JavaScript allows that in different alternatives, for example from Node 23 and Chrome 125 on.');
+        return this.outName(name, all[0]!);
+      }
+      let other = '';
+      for (let k = all.indexOf(group) + 1; !other || [...this.names.values(), ...this.parsed.names.keys()].includes(other); k++) other = this.java ? `${this.outName(name, all[0]!)}x${k}` : `${this.outName(name, all[0]!)}_${k}`;
+      this.names.set(`${name} ${group}`, other);
+      this.note('differs', 'duplicate-name', `${NAMES[this.target]} allows a group name once${this.rx ? ' for each group number' : this.js ? ' unless the groups are in different alternatives' : ''}, so the second "${name}" became "${other}". Read both, and use the one that matched.`);
+      return other;
+    }
     const known = this.names.get(name);
     if (known) return known;
     const ok = this.java ? /^[A-Za-z][A-Za-z0-9]*$/.test(name) : this.py || this.rx ? /^[\p{XID_Start}_]\p{XID_Continue}*$/u.test(name) && name.normalize('NFKC') === name : this.pcre ? /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) && name.length <= 32 : /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(name);
@@ -697,8 +856,10 @@ class Generator {
   loopNotes(n: Extract<Node, { t: 'quant' }>): void {
     const other = this.src === 'js' ? NAMES[this.target] : NAMES[this.src];
     const u = this.src === 'pcre2' ? 'u' : '';
-    if (this.rx && n.max > 1 && canBacktrack(n.body) && captures(n.body).some((g) => some(this.parsed.node, (x) => x.t === 'backref' && x.n === g)))
+    if (this.rx && n.max > 1 && canBacktrack(n.body) && captures(n.body).some((g) => some(this.parsed.node, (x) => (x.t === 'backref' || x.t === 'cond') && x.n === g)))
       this.note('differs', 'loop-backreference', 'The regex module takes a shortcut when a group in a loop is used by a backreference. When the loop can split the text in more than one way, it can miss a match or report a shorter one.', { pattern: '(\\w+)*\\1', flags: u, input: 'abccccd' });
+    if (this.rx && n.min === 0 && some(n.body, (x) => x.t === 'cond'))
+      this.note('differs', 'optional-conditional', 'The regex module remembers that an optional conditional did not match, even after the group it asks about has changed. It can then miss a match.', { pattern: '()??cc1(?(1)#|c)?1', flags: u, input: 'cc1#1' });
     if (this.java && n.max > 1 && nullable(n.body) && len(n.body).max > 0)
       this.note('differs', 'empty-loops', `The part being repeated can match an empty string. Java leaves the loop as soon as one pass matches nothing, even when more passes are required, while ${NAMES[this.src]} carries on. Matches or groups can differ.`, { pattern: '(?:a|^){2}b', flags: u, input: 'ab' });
     if (!this.crossJs) {
@@ -717,8 +878,8 @@ class Generator {
 
   backref(n: Extract<Node, { t: 'backref' }>, set: Set<number>): Out {
     const no = this.groupMap[n.n]!;
-    const name = [...this.parsed.names].find(([, g]) => g === n.n)?.[0];
-    const text = name === undefined ? `\\${no}` : this.py || this.rx ? `(?P=${this.outName(name)})` : `\\k<${this.outName(name)}>`;
+    const name = [...this.parsed.names].find(([x, g]) => g === n.n && !this.parsed.shared.has(x))?.[0];
+    const text = name === undefined ? `\\${no}` : this.py || this.rx ? `(?P=${this.outName(name, n.n)})` : `\\k<${this.outName(name, n.n)}>`;
     let need: Need = null;
     if (this.js && this.spell && n.i !== null) this.note('cannot', 'mixed-case-backreference', 'A backreference that ignores case inside a pattern that is otherwise case sensitive needs inline modifiers, and JavaScript engines do not handle those reliably yet.');
     const kind = textKind(this.bodies.get(n.n) ?? { t: 'dot', excl: 'none' });
@@ -914,6 +1075,8 @@ const startsWithDot = (n: Node): { dot: boolean; empty: boolean } => {
       return { dot: false, empty: false };
     case 'dot':
       return { dot: n.excl !== 'js', empty: false };
+    case 'grapheme':
+      return { dot: true, empty: false };
     case 'assert':
       // A match that must begin at the start of the text never begins inside a pair.
       return { dot: false, empty: n.k !== 'bos' };
@@ -969,6 +1132,29 @@ const wordEdge = (n: Node | undefined, word: Extract<SetItem, { t: 'esc' }>, fir
   }
 };
 
+/** The same tree without capture groups and without positions, for text that is written a second time. */
+const uncaptured = (n: Node): Node => {
+  const { span: _, ...x } = n;
+  switch (x.t) {
+    case 'group':
+      return uncaptured(x.body);
+    case 'atomic':
+    case 'look':
+    case 'quant':
+      return { ...x, body: uncaptured(x.body) };
+    case 'cond':
+      return { ...x, yes: uncaptured(x.yes), no: uncaptured(x.no) };
+    case 'alt': {
+      const { reset: __, ...rest } = x;
+      return { ...rest, items: x.items.map(uncaptured) };
+    }
+    case 'seq':
+      return { ...x, items: x.items.map(uncaptured) };
+    default:
+      return x;
+  }
+};
+
 const splitAlternatives = (n: Node): Node[] => (n.t === 'alt' ? n.items.flatMap(splitAlternatives) : [n]);
 
 /**
@@ -1010,25 +1196,41 @@ const unitSafe = (root: Node, bytes: boolean): boolean => {
   return ok(root);
 };
 
-const smallProps = new Map<string, Range[] | null>();
-const smallProp = (_: string, it: Extract<SetItem, { t: 'prop' }>): Range[] | null => {
-  const key = jsPropName(it.prop);
-  let r = smallProps.get(key);
+/** What is left of a range when the sorted ranges in `out` are taken away. */
+const without = ([lo, hi]: Range, out: Range[]): Range[] => {
+  const left: Range[] = [];
+  for (const [a, b] of out) {
+    if (b < lo || a > hi) continue;
+    if (a > lo) left.push([lo, a - 1]);
+    lo = b + 1;
+  }
+  return lo <= hi ? [...left, [lo, hi]] : left;
+};
+
+const propLists = new Map<string, Range[] | null>();
+/** Every character with a property, as this JavaScript engine knows it. Null when it does not know the property. */
+const propList = (prop: Prop): Range[] | null => {
+  const key = jsPropName(prop);
+  let r = propLists.get(key);
   if (r === undefined) {
-    const re = propRegex(it.prop);
+    const re = propRegex(prop);
     const out: Range[] = [];
     if (re)
-      for (let c = 0; c <= MAX_CP && out.length <= 40; c++) {
+      for (let c = 0; c <= MAX_CP; c++) {
+        if (c === 0xd800) c = 0xe000;
         if (!re.test(ch(c))) continue;
         const last = out[out.length - 1];
         if (last && last[1] === c - 1) last[1] = c;
         else out.push([c, c]);
       }
-    r = re && out.length > 0 && out.length <= 40 ? out : null;
-    smallProps.set(key, r);
+    r = re && out.length > 0 ? out : null;
+    propLists.set(key, r);
   }
   return r;
 };
+
+/** Numbers that are not decimal digits, such as ² and Ⅷ. */
+const otherNumbers = (): Range[] => propList({ kind: 'gc', value: 'N' })!.flatMap((r) => without(r, propList({ kind: 'gc', value: 'Nd' })!));
 
 /** Tries both flag choices for the target and keeps the one with the fewest problems. */
 export const generate = (parsed: Parsed, target: Target, only?: boolean): Generated => {

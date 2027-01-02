@@ -85,7 +85,7 @@ test('docs: pages load nothing from outside and their links resolve', () => {
   assert.ok(pages.includes('index.html'));
   for (const file of pages) {
     const html = read(`docs/${file}`);
-    assert.doesNotMatch(html, /<script|<iframe|<img[^>]+src="https?:|<link[^>]+href="https?:|@import|url\(/, `${file} loads something from outside`);
+    assert.doesNotMatch(html, /<script(?! src="theme\.js" defer>)|<iframe|<img[^>]+src="https?:|<link rel="(?!canonical)[^"]*" href="https?:|@import|url\(/, `${file} loads something from outside`);
     for (const [, href] of html.matchAll(/href="([^"#]+)(?:#[^"]*)?"/g)) {
       if (/^https:\/\//.test(href!)) continue;
       assert.ok(existsSync(new URL(`docs/${href}`, root)), `${file} links to ${href}, which does not exist`);

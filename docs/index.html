@@ -3,12 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>regex-port documentation</title>
-<meta name="description" content="What regex-port does, who it is for and how its parts fit together.">
+<title>Regex conversion guide: Python, JavaScript, PCRE2</title>
+<meta name="description" content="How to convert a regex between Python, JavaScript and PCRE2 without changing what it matches: what differs, how regex-port works and what its limits are.">
+<link rel="canonical" href="https://ragnar-lothbrok.github.io/regex-port/docs/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="regex-port">
+<meta property="og:title" content="Regex conversion guide: Python, JavaScript, PCRE2">
+<meta property="og:description" content="How to convert a regex between Python, JavaScript and PCRE2 without changing what it matches: what differs, how regex-port works and what its limits are.">
+<meta property="og:url" content="https://ragnar-lothbrok.github.io/regex-port/docs/">
+<meta property="og:image" content="https://ragnar-lothbrok.github.io/regex-port/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="An open phrasebook: a Python regex on the left page, the same regex for JavaScript on the right, with a numbered stamp where the meaning changes">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Regex conversion guide: Python, JavaScript, PCRE2">
+<meta name="twitter:description" content="How to convert a regex between Python, JavaScript and PCRE2 without changing what it matches: what differs, how regex-port works and what its limits are.">
+<meta name="twitter:image" content="https://ragnar-lothbrok.github.io/regex-port/preview.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="docs.css">
+<script src="theme.js" defer></script>
 </head>
 <body>
-<header>
+<header class="cover">
   <a class="name" href="index.html">regex-port</a>
   <nav aria-label="Documentation">
     <a href="index.html" aria-current="page">Overview</a>
@@ -16,6 +33,7 @@
     <a href="api.html">Library</a>
     <a href="https://ragnar-lothbrok.github.io/regex-port/">Converter</a>
     <a href="https://github.com/ragnar-lothbrok/regex-port">Source</a>
+    <button type="button" class="theme-switch" hidden>Dark pages</button>
   </nav>
 </header>
 
@@ -50,10 +68,10 @@
 
   <h2>What you get back</h2>
   <p>Every change comes with a note of one of three kinds.</p>
-  <div class="cards">
-    <div class="card"><h3 class="safe">Rewritten safely</h3><p>The text changed so that the meaning could stay the same.</p></div>
-    <div class="card"><h3 class="differs">Behaves differently</h3><p>There is no exact equivalent. You get a small example, and an input on which your own pattern differs when a search finds one.</p></div>
-    <div class="card"><h3 class="cannot">Cannot be converted</h3><p>You get the reason and no pattern, never one that compiles but means something else.</p></div>
+  <div class="kinds">
+    <div class="kind"><h3><span class="stamp safe">Rewritten safely</span></h3><p>The text changed so that the meaning could stay the same.</p></div>
+    <div class="kind"><h3><span class="stamp differs">Behaves differently</span></h3><p>There is no exact equivalent. You get a small example, and an input on which your own pattern differs when a search finds one.</p></div>
+    <div class="kind"><h3><span class="stamp cannot">Cannot be converted</span></h3><p>You get the reason and no pattern, never one that compiles but means something else.</p></div>
   </div>
 
   <h2>Main features</h2>
@@ -61,6 +79,9 @@
     <li>Conversion in all six directions between JavaScript, Python <code>re</code> and PCRE2.</li>
     <li>Conversion from any of the three to Java, and to Python's third-party <code>regex</code> module. These two can be written but not read.</li>
     <li>Flags are translated too, and the result is printed ready to paste: a JavaScript literal, a <code>re.compile(...)</code> or <code>regex.compile(...)</code> call, a delimited PCRE2 pattern or a Java <code>Pattern.compile(...)</code> call.</li>
+    <li>Set operations of JavaScript's <code>v</code> flag, such as <code>[\p{L}--[a-z]]</code>, are written out for engines that have none.</li>
+    <li>Calls to a group, such as <code>(?&amp;name)</code> with <code>(?(DEFINE)...)</code> in PCRE2, are written out for engines that cannot call a group.</li>
+    <li><code>\p{...}</code> is written out as a list for Python's <code>re</code>, which has no such thing.</li>
     <li>Each note marks the part of your pattern it is about.</li>
     <li>A whole file of patterns can be converted in one run, with one row for each. See <a href="cli.html#batch">Many patterns at once</a>.</li>
     <li>Replacement strings such as <code>$1</code>, <code>\g&lt;name&gt;</code> and <code>$&amp;</code> can be converted along with the pattern.</li>
@@ -94,10 +115,10 @@
   <p>The tests run patterns on Node, on Python and on the PCRE2 library, before and after conversion, and compare every match position and every group. When a JDK is installed, the Java output is run on Java in the same way, and so is the output for the <code>regex</code> module when that is installed. A test fails if a result differs and the conversion did not say so. Details are in the <a href="https://github.com/ragnar-lothbrok/regex-port#how-it-is-tested">README</a>.</p>
 
   <h2>Limits</h2>
-  <p>Some things are refused with a reason: PCRE2 recursion and control verbs, JavaScript <code>v</code> flag set operations, most <code>\p{...}</code> properties towards Python's <code>re</code>, and a few more. The list is in the <a href="https://github.com/ragnar-lothbrok/regex-port#known-limits">README</a>. To step through a match, use a debugger such as regex101.</p>
+  <p>Some things are refused with a reason: PCRE2 recursion towards anything but Python's <code>regex</code> module, case properties such as <code>\p{Lu}</code> together with the <code>i</code> flag, and a few more. The list is in the <a href="https://github.com/ragnar-lothbrok/regex-port#known-limits">README</a>. To step through a match, use a debugger such as regex101.</p>
 </main>
 
-<footer>
+<footer class="cover">
   <p>regex-port is open source under the MIT licence. <a href="https://github.com/ragnar-lothbrok/regex-port/blob/main/CONTRIBUTING.md">How to contribute</a>.</p>
 </footer>
 </body>

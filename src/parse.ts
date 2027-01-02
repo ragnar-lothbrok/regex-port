@@ -1,9 +1,9 @@
-import { type EscKind, type EscMode, type Flavour, type Fold, type Node, type Note, type Parsed, type Prop, RegexSyntaxError, type SetItem, type Unit, seq, walk } from './ast.ts';
-import { canBacktrack, groupBodies, len, pcreLookbehindError } from './analyse.ts';
-import { MAX_CP } from './charset.ts';
+import { type EscKind, type EscMode, type Flavour, type Fold, type Node, type Note, type Parsed, type Prop, RegexSyntaxError, type SetItem, type Unit, seq, some, walk } from './ast.ts';
+import { callsItself, canBacktrack, groupBodies, len, pcreLookbehindError } from './analyse.ts';
+import { MAX_CP, type Range, closeOver, complement, escContents, normalise, variants } from './charset.ts';
 import { parseJsProp, parsePcreProp } from './props.ts';
 
-type State = { i: boolean; m: boolean; s: boolean; x: boolean; xx: boolean; n: boolean; U: boolean; a: boolean };
+type State = { i: boolean; m: boolean; s: boolean; x: boolean; xx: boolean; n: boolean; U: boolean; a: boolean; J: boolean };
 
 const ALLOWED: Record<Flavour, string> = { js: 'dgimsuvy', python: 'imsxau', pcre2: 'imsxnuADUJ' };
 
@@ -22,6 +22,8 @@ const isHex = (s: string) => /^[0-9a-fA-F]+$/.test(s);
 const LETTERS: [number, number][] = [[0x41, 0x5a], [0x61, 0x7a]];
 const range = (lo: number, hi = lo): SetItem => ({ t: 'range', lo, hi });
 
+/** Format characters that PCRE2 counts as having a glyph: Cf without U+061C, U+180E and U+2066 to U+2069. */
+const GLYPH_FORMATS: Range[] = [[0xad, 0xad], [0x600, 0x605], [0x6dd, 0x6dd], [0x70f, 0x70f], [0x890, 0x891], [0x8e2, 0x8e2], [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x2064], [0x206a, 0x206f], [0xfeff, 0xfeff], [0xfff9, 0xfffb], [0x110bd, 0x110bd], [0x110cd, 0x110cd], [0x13430, 0x1343f], [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0001, 0xe0001], [0xe0020, 0xe007f]];
 /** What PCRE2 takes for POSIX syntax: [:…:], [.….] or [=…=], seen from just after the bracket. */
 const POSIX_LIKE = /^([:.=])(?:\\[\]\\]|(?!\[\1|\\[\]\\])[^\]])*?\1\]/;
 
@@ -39,10 +41,13 @@ class Parser {
   totalGroups = 0;
   hasNamed = false;
   names = new Map<string, number>();
+  shared = new Map<string, number[]>();
+  /** Names that were looked up, to catch one that is given to another group afterwards. */
+  usedNames = new Map<string, number>();
   notes: Note[] = [];
   open: number[] = [];
   closed = new Set<number>();
-  pendingNames: { name: string; index: number; node: { n: number } }[] = [];
+  pendingNames: { name: string; index: number; node: Extract<Node, { t: 'cond' | 'call' }> }[] = [];
   droppedLayout = false;
   /** Where the piece that starts at each index ends, to give notes a span. */
   ends = new Map<number, number>();
@@ -52,7 +57,7 @@ class Parser {
     this.flavour = flavour;
     for (const f of flags) if (!ALLOWED[flavour].includes(f)) throw new RegexSyntaxError(`Unknown ${flavour} flag "${f}"`, 0);
     const has = (f: string) => flags.includes(f);
-    this.st = { i: has('i'), m: has('m'), s: has('s'), x: has('x'), xx: false, n: has('n'), U: has('U'), a: has('a') };
+    this.st = { i: has('i'), m: has('m'), s: has('s'), x: has('x'), xx: false, n: has('n'), U: has('U'), a: has('a'), J: has('J') };
     if (flavour === 'js') {
       this.jsV = has('v');
       this.jsU = has('u') || this.jsV;
@@ -72,6 +77,7 @@ class Parser {
       this.dollarEndOnly = has('D');
       this.sticky = has('A');
       this.leadingVerbs();
+      this.asciiBase = this.st.a;
     }
     this.scanGroups();
   }
@@ -132,6 +138,13 @@ class Parser {
   scanGroups(): void {
     let inClass = false;
     const noCapture = this.st.n;
+    /** Open parentheses. Alternatives of (?|...) all count from `from`. */
+    const open: ({ from: number; most: number } | null)[] = [];
+    const branchEnd = (o: { from: number; most: number } | null | undefined, last: boolean) => {
+      if (!o) return;
+      o.most = Math.max(o.most, this.totalGroups);
+      this.totalGroups = last ? o.most : o.from;
+    };
     for (let i = this.pos; i < this.src.length; i++) {
       const c = this.src[i];
       if (c === '\\') {
@@ -152,16 +165,21 @@ class Parser {
       } else if (c === '#' && this.st.x) {
         const e = this.src.indexOf('\n', i);
         i = e < 0 ? this.src.length : e;
-      } else if (c === '(') {
+      } else if (c === '|') branchEnd(open[open.length - 1], false);
+      else if (c === ')') branchEnd(open.pop(), true);
+      else if (c === '(') {
         const rest = this.src.slice(i + 1);
+        if (!rest.startsWith('?#')) open.push(this.pcre && rest.startsWith('?|') ? { from: this.totalGroups, most: 0 } : null);
         if (/^\?(P?<(?![=!])|'(?=[^']*'))/.test(rest)) {
           this.totalGroups++;
           this.hasNamed = true;
         } else if (rest.startsWith('?#')) {
           const e = this.src.indexOf(')', i);
           i = e < 0 ? this.src.length : e;
-        } else if (/^\?\((?![?*])/.test(rest)) i += 2; // the condition in (?(1)...) is not a group
-        else if (!/^[?*]/.test(rest) && !noCapture) this.totalGroups++;
+        } else if (/^\?\((?![?*])/.test(rest)) {
+          open.push(null); // the condition in (?(1)...) is not a group
+          i += 2;
+        } else if (!/^[?*]/.test(rest) && !noCapture) this.totalGroups++;
       }
     }
   }
@@ -176,13 +194,15 @@ class Parser {
       const n = this.names.get(p.name);
       if (n === undefined) this.fail(`Unknown group name "${p.name}"`, p.index);
       p.node.n = n;
+      if (p.node.t === 'cond' && this.shared.has(p.name)) this.cannot('duplicate-name', `The condition asks about "${p.name}", a name that several groups have. Ask about a number instead.`, p.index);
     }
     node = this.liftG(node);
     this.checkLookbehinds(node);
+    if (some(node, (x) => x.t === 'call') && callsItself(node)) this.cannot('recursion-loop', 'A group calls itself before it has matched anything, so the pattern can go round for ever. PCRE2 stops with an error when that happens.', 0);
     if (this.droppedLayout)
       this.notes.unshift({ kind: 'safe', code: 'verbose', message: 'Comments and layout whitespace were removed. The converted pattern is written in the compact form.' });
     for (const n of this.notes) if (n.index !== undefined) n.spans = [[n.index, this.ends.get(n.index) ?? Math.min(n.index + 1, this.src.length)]];
-    return { flavour: this.flavour, node, groupCount: this.groupCount, names: this.names, unit: this.unit, sticky: this.sticky, notes: this.notes };
+    return { flavour: this.flavour, node, groupCount: this.groupCount, names: this.names, shared: this.shared, unit: this.unit, sticky: this.sticky, notes: this.notes };
   }
 
   /** Python and PCRE2 reject lookbehinds whose length they cannot work out. */
@@ -276,6 +296,25 @@ class Parser {
     while (this.eat('|'));
     this.st = saved;
     return alts.length === 1 ? alts[0]! : { t: 'alt', items: alts };
+  }
+
+  /** The inside of (?|...): every alternative numbers its groups from the same place. */
+  resetAlternatives(): Node {
+    const saved = this.st;
+    this.st = { ...saved };
+    const from = this.groupCount;
+    let most = from;
+    const alts: Node[] = [];
+    do {
+      this.groupCount = from;
+      alts.push(this.sequence());
+      most = Math.max(most, this.groupCount);
+    } while (this.eat('|'));
+    this.groupCount = most;
+    this.st = saved;
+    this.close();
+    // Without groups, or with a single alternative, there is nothing to number again.
+    return alts.length === 1 ? alts[0]! : { t: 'alt', items: alts, ...(most > from ? { reset: true } : {}) };
   }
 
   sequence(): Node {
@@ -419,10 +458,15 @@ class Parser {
   capture(name: string | null, start: number): Node {
     const n = ++this.groupCount;
     if (name !== null) {
-      if (this.names.has(name)) {
+      if (this.names.has(name) && this.names.get(name) !== n) {
         if (this.py) this.fail(`Redefinition of group name "${name}"`, start);
-        this.cannot('duplicate-name', `The group name "${name}" is used more than once. Duplicate names are not supported.`, start);
-      } else this.names.set(name, n);
+        if (this.pcre && !this.st.J) this.fail(`Two groups are called "${name}", which needs the J flag`, start);
+        if (this.pcre && this.usedNames.has(name)) this.cannot('duplicate-name', `"${name}" is used before a second group gets the same name. PCRE2 then looks at both groups, which has no equivalent.`, start);
+        this.shared.set(name, [...(this.shared.get(name) ?? [this.names.get(name)!]), n]);
+      } else {
+        for (const [other, k] of this.names) if (k === n && other !== name) this.fail('Groups with the same number must have the same name', start);
+        this.names.set(name, n);
+      }
     }
     this.open.push(n);
     const body = this.alternatives();
@@ -442,17 +486,19 @@ class Parser {
 
   innerBehind(): Node {
     this.behind++;
-    const body = this.inner();
+    const body = this.innerLook();
     this.behind--;
     return body;
   }
   behind = 0;
 
-  skipGroup(): void {
-    // Parse and discard, so that positions and group numbers stay right.
-    this.alternatives();
-    this.close();
+  innerLook(): Node {
+    this.looking++;
+    const body = this.inner();
+    this.looking--;
+    return body;
   }
+  looking = 0;
 
   group(start: number): { node: Node; repeatable: boolean } | null {
     const done = (node: Node, repeatable = true) => ({ node, repeatable });
@@ -463,8 +509,8 @@ class Parser {
     }
     this.pos++;
     if (this.eat(':')) return done(this.inner());
-    if (this.eat('=')) return done({ t: 'look', ahead: true, neg: false, body: this.inner() });
-    if (this.eat('!')) return done({ t: 'look', ahead: true, neg: true, body: this.inner() });
+    if (this.eat('=')) return done({ t: 'look', ahead: true, neg: false, body: this.innerLook() });
+    if (this.eat('!')) return done({ t: 'look', ahead: true, neg: true, body: this.innerLook() });
     if (this.eat('<=')) return done({ t: 'look', ahead: false, neg: false, body: this.innerBehind(), at: start });
     if (this.eat('<!')) return done({ t: 'look', ahead: false, neg: true, body: this.innerBehind(), at: start });
     if (!this.py && this.eat('<')) return done(this.capture(this.name('>'), start));
@@ -478,10 +524,11 @@ class Parser {
     if (this.eat('(')) return done(this.conditional(start));
     if (this.pcre) {
       if (this.eat("'")) return done(this.capture(this.name("'"), start));
-      if (this.eat('|')) {
-        const node = this.cannot('branch-reset', 'Branch reset groups (?|...) reuse group numbers, and neither JavaScript nor Python has them.', start);
-        this.skipGroup();
-        return done(node);
+      if (this.eat('|')) return done(this.resetAlternatives());
+      const call = /^(R|[+-]?\d+|&\w+|P>\w+)\)/u.exec(this.src.slice(this.pos));
+      if (call) {
+        this.pos += call[0].length;
+        return done(this.call(call[1]!.replace(/^(&|P>)/, ''), start));
       }
       if (/^(R|[+-]?\d|&|P>|C)/.test(this.src.slice(this.pos))) {
         const callout = this.peek() === 'C';
@@ -489,12 +536,25 @@ class Parser {
         return done(
           callout
             ? this.cannot('callout', 'Callouts (?C) call back into the host program and exist only in PCRE2.', start)
-            : this.cannot('recursion', 'Recursion and subroutine calls exist only in PCRE2. Python\'s re and JavaScript have no equivalent.', start),
+            : this.cannot('recursion', 'This form of subroutine call is not supported.', start),
         );
       }
     }
     const node = this.scopedFlags(start);
     return node ? done(node) : null;
+  }
+
+  /** (?R), (?1), (?-1), (?&name), \g<1> and friends: match that group again. */
+  call(what: string, start: number): Node {
+    const node: Extract<Node, { t: 'call' }> = { t: 'call', n: 0 };
+    if (what === 'R') return node;
+    if (!/^[+-]?\d+$/.test(what)) {
+      this.pendingNames.push({ name: what, index: start, node });
+      return node;
+    }
+    node.n = what[0] === '-' ? this.groupCount + 1 + Number(what) : what[0] === '+' ? this.groupCount + Number(what) : Number(what);
+    if (node.n < (/^0+$/.test(what) ? 0 : 1) || node.n > this.totalGroups) this.fail(`Call to group ${what}, which does not exist`, start);
+    return node;
   }
 
   /** (?i:...) in every flavour and (?i) in PCRE2. */
@@ -514,8 +574,11 @@ class Parser {
             st.x = v;
             st.xx = v && letters.includes('xx');
           } else if ('imsnU'.includes(f)) st[f as 'i'] = v;
-          else if (f === 'a' || f === 'r') this.cannot('pcre-ascii-option', `The inline option "${f}" (restrict to ASCII) is not supported by this tool yet.`, start);
-          else if (f !== 'J' && !'DSWPT'.includes(f)) this.fail(`Unknown inline option "${f}"`, start);
+          else if (f === 'a' && !'DSWPT'.includes(letters[k + 1] ?? '-')) st.a = v || this.asciiBase;
+          else if (f === 'a') this.cannot('pcre-ascii-option', `The inline option "a${letters[k + 1]}" limits only some classes to ASCII. This tool knows (?a), which limits all of them.`, start);
+          else if (f === 'r') this.cannot('pcre-ascii-option', 'The inline option "r" stops ASCII letters from matching others when case is ignored. Other engines have no such switch.', start);
+          else if (f === 'J') st.J = v;
+          else if (!'DSWPT'.includes(f)) this.fail(`Unknown inline option "${f}"`, start);
         }
       };
       set(on, true);
@@ -548,8 +611,17 @@ class Parser {
     const kind = m[2] && alias[m[1]!];
     if (kind) {
       this.pos += m[0].length;
-      const body = this.inner();
+      const body = kind === '>' ? this.inner() : kind.startsWith('<') ? this.innerBehind() : this.innerLook();
       return { node: kind === '>' ? { t: 'atomic', body } : { t: 'look', ahead: !kind.startsWith('<'), neg: kind.endsWith('!'), body, at: start }, repeatable: true };
+    }
+    if (/^\*(F|FAIL)\)/.test(this.src.slice(this.pos))) {
+      this.until(')', 'verb');
+      return { node: { t: 'look', ahead: true, neg: true, body: { t: 'empty' }, at: start }, repeatable: false };
+    }
+    const plain = /^\*(SKIP|PRUNE)\)/.exec(this.src.slice(this.pos));
+    if (plain) {
+      this.pos += plain[0].length;
+      return { node: { t: 'verb', k: plain[1] as 'SKIP' | 'PRUNE' }, repeatable: false };
     }
     this.until(')', 'verb');
     return { node: this.cannot('verb', `${this.src.slice(start, this.pos)} is a PCRE2 control verb with no equivalent in Python or JavaScript.`, start), repeatable: false };
@@ -569,7 +641,11 @@ class Parser {
     if (this.py ? /^\d+$/.test(ref) : /^[+-]?\d+$/.test(ref)) {
       node.n = /^[+-]/.test(ref) ? this.groupCount + Number(ref) + (ref[0] === '-' ? 1 : 0) : Number(ref);
       if (node.n < 1 || node.n > this.totalGroups) this.fail(`Reference to group ${ref}, which does not exist`, at);
-    } else if (this.pcre && /^(R\d*|R&\w+|DEFINE|VERSION.*)$/.test(ref) && !this.names.has(ref)) {
+    } else if (this.pcre && ref === 'DEFINE' && !this.names.has(ref)) {
+      const body = this.inner();
+      if (body.t === 'alt' && !body.reset) this.fail('A DEFINE group has more than one branch', at);
+      return { t: 'quant', min: 0, max: 0, kind: 'greedy', body }; // never run where it stands, only called
+    } else if (this.pcre && /^(R\d*|R&\w+|VERSION.*)$/.test(ref) && !this.names.has(ref)) {
       this.branches();
       return this.cannot('conditional', `The condition (${ref}) exists only in PCRE2.`, start);
     } else this.pendingNames.push({ name: ref, index: at, node });
@@ -602,7 +678,15 @@ class Parser {
   }
   namedRef(name: string, at: number): Node {
     const n = this.names.get(name);
-    if (n !== undefined) return this.ref(n, at);
+    this.usedNames.set(name, at);
+    const all = (this.shared.get(name) ?? []).filter((g) => this.closed.has(g));
+    if (all.length > 1) {
+      // JavaScript: at most one of them has matched, and a reference to the others is empty.
+      if (this.js) return seq(all.map((g) => this.ref(g, at)));
+      // PCRE2: the first one that has matched.
+      return all.slice(0, -1).reduceRight((no: Node, g) => ({ t: 'cond', n: g, yes: this.ref(g, at), no }), this.ref(all[all.length - 1]!, at));
+    }
+    if (n !== undefined) return this.ref(all[0] ?? n, at);
     // The group is defined later, or not at all.
     const found = new RegExp(`\\(\\?(?:P?<|')${name.replace(/[$]/g, '\\$&')}[>']`).test(this.src);
     if (!found) this.fail(`Unknown group name "${name}"`, at);
@@ -800,6 +884,11 @@ class Parser {
       this.cannot('property', `\\p{${raw}} is not a property this tool knows how to translate.`, start);
       return range(0);
     }
+    if (this.js && this.st.i && prop.value === 'ASCII') {
+      // As a range, so that \u017F and \u212A match through "s" and "k" as they do in JavaScript.
+      if (this.jsV) this.vCase('\\p{ASCII}', start);
+      return !neg ? range(0, 0x7f) : this.jsV ? { t: 'ranges', ranges: [[0, 0x7f]], neg } : range(0x80, MAX_CP);
+    }
     if (this.unit === 'byte') {
       this.cannot('byte-escape', 'Unicode properties need the u flag here. Add it to the source pattern first.', start);
       return range(0);
@@ -809,6 +898,11 @@ class Parser {
     return { t: 'prop', prop, neg };
   }
 
+  /** \d, \p{..} and so on. With the v flag a negated one is turned round after case is folded, not before. */
+  shorthand(it: SetItem): Node {
+    if (it.t === 'ranges' && it.neg) return this.set(it.ranges.map(([lo, hi]) => range(lo, hi)), true);
+    return this.jsV && this.st.i && it.t === 'prop' && it.neg ? this.set([{ ...it, neg: false }], true) : this.set([it]);
+  }
   set(items: SetItem[], neg = false): Node { return { t: 'set', neg, items, i: this.fold }; }
 
   escape(): { node: Node; repeatable: boolean } | null {
@@ -850,8 +944,12 @@ class Parser {
         case 'N':
           if (this.peek(2) !== '{' || /^\{[\d ,]+\}/.test(this.src.slice(this.pos + 2))) return one({ t: 'dot', excl: 'lf' });
           break;
-        case 'X': return one(this.cannot('grapheme', '\\X (one user-visible character) has no equivalent in Python\'s re or JavaScript.', start));
-        case 'K': return zero(this.cannot('reset-start', '\\K moves the start of the match. Use a lookbehind, or a capture group around the part you want.', start));
+        case 'X':
+          if (this.unit === 'byte') return one(this.cannot('grapheme', '\\X looks at single bytes because the pattern is not in UTF mode. Add the u flag to the source pattern first.', start));
+          return one({ t: 'grapheme' });
+        case 'K':
+          if (this.looking) this.fail('\\K is not allowed in a lookaround', start);
+          return zero({ t: 'keep' });
         case 'C': return one(this.cannot('code-unit', '\\C matches one raw code unit and exists only in PCRE2.', start));
         case 'g': return { node: this.gRef(start), repeatable: true };
         case 'k': {
@@ -868,7 +966,7 @@ class Parser {
       return { node: this.namedRef(this.name('>'), start), repeatable: true };
     }
     const cls = this.classEscape();
-    if (cls) return { node: this.set([cls]), repeatable: true };
+    if (cls) return { node: this.shorthand(cls), repeatable: true };
     const cp = this.charEscape(false);
     if (cp !== null) return this.literal(cp);
     if (isDigit(c)) {
@@ -892,9 +990,8 @@ class Parser {
     this.pos += 2;
     const rest = this.src.slice(this.pos);
     if (/^[<']/.test(rest)) {
-      this.until(rest[0] === '<' ? '>' : "'", '\\g');
-      if (rest[0] === "'") this.until("'", '\\g');
-      return this.cannot('recursion', 'Subroutine calls exist only in PCRE2.', start);
+      this.pos++;
+      return this.call(this.until(rest[0] === '<' ? '>' : "'", '\\g').trim(), start);
     }
     const m = /^(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+)|\{\s*([^}]+?)\s*\})/.exec(rest);
     if (!m) this.fail('Bad \\g reference', start);
@@ -908,6 +1005,7 @@ class Parser {
   // --- character classes ---
 
   charClass(start: number): Node {
+    if (this.jsV) return this.classSet(start);
     // PCRE2 reads [.x.] and [=x=] as POSIX syntax, and [:x:] is only allowed inside a class.
     if (this.pcre && POSIX_LIKE.test(this.src.slice(this.pos))) this.fail('POSIX syntax is only allowed inside a character class', start);
     const neg = this.eat('^');
@@ -926,10 +1024,6 @@ class Parser {
         const m = /^\[([:.=])(\^?)([a-zA-Z]*)\1\]/.exec(this.src.slice(this.pos));
         if (m) return this.posix(m, at);
         if (POSIX_LIKE.test(this.src.slice(this.pos + 1))) this.fail('Unknown POSIX class name', at);
-      }
-      if (this.jsV && (this.peek() === '[' || this.at('--') || this.at('&&') || this.at('\\q'))) {
-        this.cannot('set-operations', 'Nested classes and set operations from the v flag are not supported by this tool yet.', at);
-        throw new Unsupported();
       }
       if (this.peek() !== '\\') return range(wide(this.wholeChar(this.takeChar(), at), at));
       const next = this.src[this.pos + 1];
@@ -955,8 +1049,7 @@ class Parser {
         else return;
       }
     };
-    try {
-      for (;;) {
+    for (;;) {
         skipQuote();
         const c = this.peek();
         if (c === undefined) this.fail('Unterminated character class', start);
@@ -994,24 +1087,151 @@ class Parser {
           items.push(range(lo.lo, hi.lo));
         }
       }
-    } catch (e) {
-      if (!(e instanceof Unsupported)) throw e;
-      this.pos = this.endOfClass(start);
-      return { t: 'empty' };
-    }
+    items.push(...this.more.splice(0));
     if (items.length === 0) return neg ? { t: 'dot', excl: 'none' } : { t: 'never' };
     return this.set(items, neg);
   }
   lastPosix = 0;
+  /** Further members that one POSIX class stands for. */
+  more: SetItem[] = [];
+  /** Without UCP the classes are ASCII whatever (?-a) says. */
+  asciiBase = false;
 
-  endOfClass(start: number): number {
-    let depth = 0;
-    for (let i = start; i < this.src.length; i++) {
-      if (this.src[i] === '\\') i++;
-      else if (this.src[i] === '[') depth++;
-      else if (this.src[i] === ']' && --depth === 0) return i + 1;
+  // --- classes with the v flag: nested classes, && and --, and \q{...} ---
+
+  /** A class as written with the v flag. Called just after the opening bracket; the engine has checked the syntax. */
+  classSet(start: number): Node {
+    this.setSyntax = false;
+    const { one, strings } = this.classOperands(start);
+    if (this.setSyntax) this.notes.push({ kind: 'safe', code: 'set-operations', message: 'Nested classes, &&, -- and \\q{...} inside a class belong to the v flag. The class was worked out and written in plain form: what is taken away becomes a (?!...) in front, and longer strings become alternatives.', index: start });
+    if (strings.length === 0) return one;
+    // The specification tries the longest string first, then single characters, then the empty string.
+    const text = (cps: number[]): Node => seq(cps.map((cp): Node => ({ t: 'char', cp, i: this.fold })));
+    const long = strings.filter((x) => x.length > 1).sort((a, b) => b.length - a.length).map(text);
+    const empty = strings.filter((x) => x.length === 0).map(text);
+    return { t: 'alt', items: [...long, ...(one.t === 'never' ? [] : [one]), ...empty] };
+  }
+
+  setSyntax = false;
+
+  classOperands(start: number): ClassValue {
+    const neg = this.eat('^');
+    let value: ClassValue | null = null;
+    let op: 'union' | 'and' | 'minus' = 'union';
+    while (!this.eat(']')) {
+      if (this.peek() === undefined) this.fail('Unterminated character class', start);
+      if (this.eat('&&')) op = 'and';
+      else if (this.eat('--')) op = 'minus';
+      if (op !== 'union') this.setSyntax = true;
+      const next = this.classOperand();
+      value = value === null ? next : this.combine(value, next, op);
     }
-    return this.src.length;
+    value ??= { one: { t: 'never' }, strings: [] };
+    return neg ? { one: this.invert(value.one), strings: [] } : value;
+  }
+
+  classOperand(): ClassValue {
+    const at = this.pos;
+    if (this.at('[') || this.at('\\q{')) this.setSyntax = true;
+    if (this.eat('[')) return this.classOperands(at);
+    if (this.eat('\\q{')) {
+      const strings: number[][] = [[]];
+      for (;;) {
+        if (this.peek() === undefined) this.fail('Missing } after \\q{', at);
+        if (this.eat('}')) break;
+        if (this.eat('|')) strings.push([]);
+        else strings[strings.length - 1]!.push(this.classChar());
+      }
+      // A string of one character is the same as that character.
+      const single = strings.filter((x) => x.length === 1).map((x) => range(x[0]!));
+      if (this.fold && strings.some((x) => x.length === 1 && variants(x[0]!, this.fold!).length > 1)) this.vCase(`\\q{${String.fromCodePoint(strings.find((x) => x.length === 1 && variants(x[0]!, this.fold!).length > 1)![0]!)}}`, at);
+      return { one: single.length ? this.set(single) : { t: 'never' }, strings: this.distinct(strings.filter((x) => x.length !== 1)) };
+    }
+    if (this.peek() === '\\') {
+      const cls = this.classEscape();
+      if (cls) return { one: this.shorthand(cls), strings: [] };
+    }
+    const lo = this.classChar();
+    if (this.peek() !== '-' || this.at('--')) return { one: this.set([range(lo)]), strings: [] };
+    this.pos++;
+    return { one: this.set([range(lo, this.classChar())]), strings: [] };
+  }
+
+  vCase(what: string, index: number): void {
+    this.notes.push({ kind: 'differs', code: 'v-ignore-case', message: `With the v and i flags together, ${what} should match the other case too. Chrome and Node leave that out; the converted pattern does what the specification says.`, index });
+  }
+
+  classChar(): number {
+    if (this.peek() !== '\\') return this.takeChar();
+    const cp = this.charEscape(true);
+    if (cp !== null) return cp;
+    this.pos += 2; // an escaped punctuation mark
+    return this.src.charCodeAt(this.pos - 1);
+  }
+
+  /** One string for each that the i flag makes equal. */
+  distinct(strings: number[][]): number[][] {
+    const seen = new Set<string>();
+    return strings.filter((x) => {
+      const k = this.foldKey(x);
+      return !seen.has(k) && !!seen.add(k);
+    });
+  }
+  foldKey(cps: number[]): string { return cps.map((cp) => (this.fold ? Math.min(...variants(cp, this.fold)) : cp)).join(); }
+
+  combine(a: ClassValue, b: ClassValue, op: 'union' | 'and' | 'minus'): ClassValue {
+    if (op === 'union') return { one: this.union(a.one, b.one), strings: this.distinct([...a.strings, ...b.strings]) };
+    const inB = new Set(b.strings.map((x) => this.foldKey(x)));
+    return { one: this.both(op === 'and' ? b.one : this.invert(b.one), a.one), strings: a.strings.filter((x) => inB.has(this.foldKey(x)) === (op === 'and')) };
+  }
+
+  /** The characters a one-character node matches, when they do not depend on Unicode tables. */
+  listed(n: Node): Range[] | null {
+    if (n.t === 'never') return [];
+    if (n.t === 'dot') return [[0, MAX_CP]];
+    if (n.t !== 'set') return null;
+    const all: Range[] = [];
+    for (const it of n.items) {
+      if (it.t === 'prop') return null;
+      const c = it.t === 'range' ? { ranges: [[it.lo, it.hi] as Range], gcs: [], neg: false } : it.t === 'ranges' ? { ranges: it.ranges, gcs: [], neg: it.neg } : { ...escContents(it.k, it.mode), neg: it.neg };
+      if (c.gcs.length) return null;
+      all.push(...(c.neg ? complement(c.ranges) : c.ranges));
+    }
+    const closed = normalise(n.i ? closeOver(all, n.i) : all);
+    return n.neg ? complement(closed) : closed;
+  }
+  fromList(ranges: Range[]): Node {
+    const list = normalise(ranges);
+    if (list.length === 0) return { t: 'never' };
+    const out = complement(list);
+    if (out.length === 0) return { t: 'dot', excl: 'none' };
+    // Written from whichever side is shorter.
+    return out.length < list.length ? this.set(out.map(([lo, hi]) => range(lo, hi)), true) : this.set(list.map(([lo, hi]) => range(lo, hi)));
+  }
+  invert(n: Node): Node {
+    if (n.t === 'never') return { t: 'dot', excl: 'none' };
+    if (n.t === 'dot') return { t: 'never' };
+    if (n.t === 'set') return { ...n, neg: !n.neg };
+    return { t: 'seq', items: [{ t: 'look', ahead: true, neg: true, body: n }, { t: 'dot', excl: 'none' }] };
+  }
+  union(a: Node, b: Node): Node {
+    if (a.t === 'never') return b;
+    if (b.t === 'never' || a.t === 'dot') return a;
+    if (b.t === 'dot') return b;
+    if (a.t === 'set' && b.t === 'set' && !a.neg && !b.neg) return this.set([...a.items, ...b.items]);
+    const [x, y] = [this.listed(a), this.listed(b)];
+    if (x && y) return this.fromList([...x, ...y]);
+    return { t: 'alt', items: [...(a.t === 'alt' ? a.items : [a]), ...(b.t === 'alt' ? b.items : [b])] };
+  }
+  /** Characters that both match: the first as a lookahead in front of the second, unless the list is known. */
+  both(a: Node, b: Node): Node {
+    if (a.t === 'never' || b.t === 'never') return { t: 'never' };
+    if (a.t === 'dot') return b;
+    if (b.t === 'dot') return a;
+    const [x, y] = [this.listed(a), this.listed(b)];
+    if (x && y) return this.fromList(complement([...complement(x), ...complement(y)]));
+    if (a.t === 'set' && a.neg) return seq([{ t: 'look', ahead: true, neg: true, body: { ...a, neg: false } }, b]);
+    return seq([{ t: 'look', ahead: true, neg: false, body: a }, b]);
   }
 
   posix(m: RegExpExecArray, at: number): SetItem {
@@ -1028,8 +1248,8 @@ class Parser {
       case 'word': return { t: 'esc', k: 'w', mode: u ? 'pcre' : 'ascii', neg };
       case 'space': return { t: 'esc', k: 's', mode: u ? 'pcre' : 'ascii', neg };
       case 'alpha': if (u) return gc('L'); return many([0x41, 0x5a], [0x61, 0x7a]);
-      case 'lower': if (u && !this.st.i) return gc('Ll'); if (!u) return many(...(this.st.i ? LETTERS : [LETTERS[1]!])); break;
-      case 'upper': if (u && !this.st.i) return gc('Lu'); if (!u) return many(...(this.st.i ? LETTERS : [LETTERS[0]!])); break;
+      case 'lower': if (u) return gc('Ll'); return many(...(this.st.i ? LETTERS : [LETTERS[1]!]));
+      case 'upper': if (u) return gc('Lu'); return many(...(this.st.i ? LETTERS : [LETTERS[0]!]));
       case 'alnum': if (!u) return many([0x30, 0x39], [0x41, 0x5a], [0x61, 0x7a]); break;
       case 'ascii': return many([0, 0x7f]);
       case 'xdigit': if (!u) return many([0x30, 0x39], [0x41, 0x46], [0x61, 0x66]); break;
@@ -1040,11 +1260,26 @@ class Parser {
       case 'print': if (!u) return many([0x20, 0x7e]); break;
       default: this.fail(`Unknown POSIX class name "${name}"`, at);
     }
-    this.cannot('posix-class', `[:${neg ? '^' : ''}${name}:] is not supported in Unicode mode by this tool yet. Write the characters out instead.`, at);
-    return range(0);
+    // These stand for several properties at once in Unicode mode.
+    const prop = (value: string): SetItem => ({ t: 'prop', prop: { kind: 'gc', value }, neg: false });
+    const all: SetItem[] = [];
+    if (name === 'alnum') all.push(prop('L'), prop('N'));
+    else if (name === 'xdigit') all.push(range(0x30, 0x39), range(0x41, 0x46), range(0x61, 0x66), range(0xff10, 0xff19), range(0xff21, 0xff26), range(0xff41, 0xff46));
+    else if (name === 'punct') all.push(prop('P'), ...[...'$+<=>^`|~'].map((c) => range(c.charCodeAt(0))));
+    else {
+      all.push(...['L', 'M', 'N', 'P', 'S'].map(prop), { t: 'ranges', ranges: GLYPH_FORMATS, neg: false });
+      if (name === 'print') all.push(prop('Zs'), range(0x180e));
+    }
+    if (neg) {
+      this.cannot('posix-class', `[:^${name}:] stands for everything outside several Unicode properties, which cannot be one member of a class elsewhere. Use [^[:${name}:]] when it is the only member.`, at);
+      return range(0);
+    }
+    this.more.push(...all.slice(1));
+    return all[0]!;
   }
 }
 
-class Unsupported extends Error {}
+/** What a class with the v flag matches: one character, or one of a list of longer (or empty) strings. */
+type ClassValue = { one: Node; strings: number[][] };
 
 export const parse = (pattern: string, flags: string, flavour: Flavour): Parsed => new Parser(pattern, flags, flavour).parse();

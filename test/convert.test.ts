@@ -31,9 +31,12 @@ const table: [from: Flavour, pattern: string, flags: string, to: Flavour, code: 
   ['js', 'foo', 'uy', 'python', 're.compile(r"foo")', 'sticky'],
   ['pcre2', '\\Afoo\\z', 'u', 'js', '/^foo$/u'],
   ['pcre2', '\\Gfoo', 'u', 'js', '/foo/uy'],
-  ['pcre2', '(?R)?a', 'u', 'js', null, 'recursion'],
+  ['pcre2', '(?R)a', 'u', 'js', null, 'recursion-loop'],
+  ['pcre2', 'a(?R)?b', 'u', 'js', null, 'recursion'],
+  ['pcre2', '(\\d+)-(?1)', 'u', 'js', '/(\\p{Nd}+)-\\p{Nd}+/u', 'call-written-out'],
   ['pcre2', '(a)\\Kb', 'u', 'python', null, 'reset-start'],
-  ['js', '\\p{L}', 'u', 'python', null, 'property'],
+  ['js', '\\p{Script=Devanagari}', 'u', 'python', 're.compile(r"[\\u0900-\u0950\\u0955-\\u0963\u0966-\u097F\\uA8E0-\\uA8FF\u{11B00}-\u{11B09}]")', 'property-expanded'],
+  ['js', '[\\p{ASCII}]', 'iu', 'pcre2', '/[\\x00-\\x7F]/iu'],
   ['python', ' a b # c', 'x', 'js', '/ab/u', 'verbose'],
   ['python', '^a', 'm', 'js', '/(?<=^|\\n)a/u', 'line-anchors'],
 ];
@@ -63,7 +66,7 @@ test('PCRE2 rejects a class that looks like POSIX syntax', () => {
 });
 
 test('the simulator refuses patterns it does not understand', () => {
-  assert.throws(() => simulate(parse('\\((?R)?\\)', 'u', 'pcre2'), '(())'), NotSimulated);
+  for (const p of ['a(?C1)', 'a(*SKIP)b', '(?1)(a\\K)']) assert.throws(() => simulate(parse(p, 'u', 'pcre2'), 'ab'), NotSimulated, p);
 });
 
 test('a whole-pattern example is given for a difference', () => {

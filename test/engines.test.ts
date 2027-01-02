@@ -108,7 +108,7 @@ test('every example shown to the user really shows a difference', (t) => {
       }
       for (const n of r.notes) {
         const key = `${c.from}>${to} ${n.code} ${n.example?.pattern} ${n.example?.input}`;
-        if (n.kind === 'differs' && !['renamed-group'].includes(n.code)) assert.ok(n.example, `${key} has no example`);
+        if (n.kind === 'differs' && !['renamed-group', 'duplicate-name'].includes(n.code)) assert.ok(n.example, `${key} has no example`);
         if (!n.example || seen.has(key)) continue;
         seen.set(key, { from: c.from, to, r });
         const e = n.example;

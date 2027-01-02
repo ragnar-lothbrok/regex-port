@@ -130,6 +130,110 @@ test('parse: unknown and repeated flags are refused, and the help lists every le
 
 // --- src/analyse.ts ---
 
+test('parse: classes with the v flag become plain classes, lookaheads and choices', () => {
+  const to = (p: string, flags = 'v') => convert(p, { from: 'js', to: 'pcre2', flags }).pattern;
+  assert.equal(to('[a-z&&[^aeiou]]'.replace('a-z', '[a-z]')), '[b-df-hj-np-tv-z]');
+  assert.equal(to('[\\w--\\d]'), '[A-Z_a-z]');
+  assert.equal(to('[[^b]&&[^x]]'), '[^bx]');
+  assert.equal(to('[\\p{L}--[a-z]]+'), '(?:(?![a-z])\\p{L})+');
+  assert.equal(to('[\\p{L}&&\\p{ASCII}]'), '(?=\\p{ASCII})\\p{L}');
+  assert.equal(to('[^\\p{L}--[a-z]]'), '(?!(?![a-z])\\p{L}).');
+  // The longest string is tried first, and the empty one last.
+  assert.equal(to('[\\q{|ab|abc|d}x]'), 'abc|ab|[dx]|');
+  assert.equal(to('[\\q{ab|cd}--\\q{AB}]', 'iv'), 'cd');
+  assert.equal(to('[\\q{ab|cd}--\\q{AB}]', 'v'), 'ab|cd');
+  assert.deepEqual(found('[\\q{ab|a}c]', 'js', 'ab ac', 'v'), ['ab', 'a', 'c']);
+  // Negated after case is ignored, so a letter never matches through its other case.
+  assert.deepEqual(found('\\P{Nl}', 'js', '\u2160\u2170a', 'iv'), ['a']);
+  const notes = (p: string, flags: string) => convert(p, { from: 'js', to: 'pcre2', flags }).notes.map((n) => `${n.kind} ${n.code}`);
+  for (const p of ['[\\q{k}]', '\\p{ASCII}']) {
+    assert.ok(notes(p, 'iv').includes('differs v-ignore-case'), p);
+    assert.ok(!notes(p, 'v').includes('differs v-ignore-case'), p);
+  }
+  assert.deepEqual(notes('[\\w--\\d]', 'v'), ['safe set-operations']);
+  assert.deepEqual(notes('[a-c\\-]', 'v'), []);
+  invalid('[a--b&&c]', 'js', 'v', 0, /Invalid/);
+});
+
+test('parse: branch reset, calls and DEFINE', () => {
+  const p = parse('(?|(a)(b)|(c))(d)', 'u', 'pcre2');
+  assert.equal(p.groupCount, 3, 'both alternatives start from group 1');
+  assert.equal(parse('(?(DEFINE)(?<x>a))(?&x)', 'u', 'pcre2').groupCount, 1);
+  const calls: number[] = [];
+  walk(parse("(?<x>a)(?1)(?-1)(?+1)(?&x)(?P>x)\\g<x>\\g'1'(b)", 'u', 'pcre2').node, (n) => { if (n.t === 'call') calls.push(n.n); });
+  assert.deepEqual(calls, [1, 1, 2, 1, 1, 1, 1]);
+  invalid('a(?2)(b)', 'pcre2', 'u', 1, /does not exist/);
+  invalid('(?=a\\Kb)', 'pcre2', 'u', 4, /not allowed in a lookaround/);
+  invalid('(?|(?<n>a)|(?<m>b))', 'pcre2', 'u', 11, /same name/);
+  for (const endless of ['(?R)', '(a?(?1))', '((?2)a)((?1)b)', 'a|(?R)b']) assert.ok(parse(endless, 'u', 'pcre2').notes.some((n) => n.code === 'recursion-loop'), endless);
+  for (const fine of ['a(?R)?', '(a(?1)?)', '(?(DEFINE)(?<x>a))(?&x)']) assert.deepEqual(parse(fine, 'u', 'pcre2').notes, [], fine);
+});
+
+test('simulate: recursion, moved starts and whole user-visible characters', () => {
+  assert.deepEqual(found('\\((?:[^()]++|(?R))*\\)', 'pcre2', 'f(a(b)c) (('), ['(a(b)c)']);
+  // Groups set during a call are forgotten when it returns.
+  assert.deepEqual(simulate(parse('(a|b(?1))c', 'u', 'pcre2'), 'bac')[0], [[0, 3], [0, 2]]);
+  assert.deepEqual(simulate(parse('((a)|b)(?1)', 'u', 'pcre2'), 'ba')[0], [[0, 2], [0, 1], null]);
+  assert.deepEqual(found('a\\Kb|c', 'pcre2', 'abc'), ['b', 'c']);
+  assert.deepEqual(found('\\X', 'pcre2', 'e\u0301\r\n\u{1F469}\u200D\u{1F467}'), ['e\u0301', '\r\n', '\u{1F469}\u200D\u{1F467}']);
+});
+
+test('convert: a called group is written out where the engine has no calls', () => {
+  const to = (p: string, t: Target) => convert(p, { from: 'pcre2', to: t, flags: 'u' });
+  assert.equal(to('([ab]c)(?1)', 'js').pattern, '([ab]c)[ab]c');
+  assert.equal(to('(a|b)(?1)', 'python').pattern, '(a|b)(?:a|b)');
+  assert.equal(to('(?(DEFINE)(?<x>a|b))(?&x)+', 'java').pattern, '(?<x>a|b){0}(?:a|b)+');
+  assert.equal(to('((a)(?2))(?1)', 'js').pattern, '((a)a)aa', 'a call inside a called group');
+  for (const [p, why] of [['(a(?1)?b)', /calls itself/], ['((a)\\2)(?1)', /its own captures/], ['(?2)(a)(\\1)', /not complete/]] as const) {
+    const r = to(p, 'js');
+    assert.equal(r.pattern, null, p);
+    assert.match(r.notes[0]!.message, why);
+  }
+  const nested = `(a)${Array.from({ length: 14 }, (_, i) => `((?${i + 1})(?${i + 1}))`).join('')}`;
+  assert.ok(to(nested, 'js').notes.some((n) => n.code === 'call-size'), 'a pattern that would double fourteen times');
+});
+
+test('parse: a name that several groups share', () => {
+  const p = parse('(?<y>a)|(?<y>b)\\k<y>', 'u', 'js');
+  assert.deepEqual([...p.names], [['y', 1]]);
+  assert.deepEqual([...p.shared], [['y', [1, 2]]]);
+  invalid('(?<y>a)(?<y>b)', 'pcre2', 'u', 7, /needs the J flag/);
+  const to = (t: Target, pattern = '(?<y>a)|(?<y>b)') => convert(pattern, { from: 'pcre2', to: t, flags: 'uJ' });
+  assert.equal(to('js').code, '/(?<y>a)|(?<y>b)/u');
+  assert.equal(to('js', '(?<y>a)(?<y>b)').pattern, '(?<y>a)(?<y_2>b)', 'both can match, which JavaScript does not allow');
+  assert.equal(to('java').pattern, '(?<y>a)|(?<yx2>b)');
+  assert.equal(to('python', '(?<y>a)|(?<y>b)|(?<y_2>c)').pattern, '(?P<y>a)|(?P<y_3>b)|(?P<y_2>c)', 'a new name must be free');
+  assert.equal(convert('(?<y>a)|(?<y>b)', { from: 'js', to: 'pcre2' }).code, '/(?<y>a)|(?<y>b)/uJ');
+  assert.equal(convert('(?<y>a)|(?<y>b)', { from: 'js', to: 'python', replacement: '[$<y>]' }).replacement, '[\\g<1>\\g<2>]');
+  assert.throws(() => convert('(?<y>a)(?<y>b)', { from: 'pcre2', to: 'js', flags: 'uJ', replacement: '${y}' }), /more than one group/);
+});
+
+test('parse: POSIX classes and (?a)', () => {
+  const all = (pattern: string, text: string) => found(pattern, 'pcre2', text).join('');
+  assert.equal(all('[[:alnum:]]', 'a\u00E9\u0663\u00BD-_'), 'a\u00E9\u0663\u00BD');
+  assert.equal(all('[[:punct:]]', '!$\u00A3\u00AB'), '!$\u00AB', 'symbols count only in ASCII');
+  assert.equal(all('[[:graph:]]', 'a \u061C\u200B'), 'a\u200B');
+  assert.equal(all('[[:print:]]', 'a \t\u3000'), 'a \u3000');
+  assert.equal(all('(?a)\\w(?-a)|\\d', '\u00E9\u0663a1'), '\u0663a1', '(?-a) still holds after the |');
+  assert.deepEqual(found('(*UTF)(?-a)\\d', 'pcre2', '\u06631', ''), ['1'], 'without UCP there is nothing to go back to');
+  assert.equal(all('(?a:\\d)|[[:upper:]]', '\u0663\u00C9a1'), '\u00C91');
+});
+
+test('convert: properties written out for Python re', () => {
+  const py = (p: string, flags = 'u') => convert(p, { from: 'js', to: 'python', flags });
+  const letters = py('\\p{L}');
+  assert.equal(letters.flags, '');
+  const numbers = letters.pattern!.slice(7, -1);
+  assert.ok(letters.pattern!.startsWith('[^\\W\\d_\u00B2\u00B3'));
+  assert.equal(py('\\P{L}').pattern, `[\\W\\d_${numbers}]`);
+  assert.equal(py('\\p{N}').pattern, `[\\d${numbers}]`);
+  assert.deepEqual(py('\\p{Lu}').notes.map((n) => n.code), ['property-long']);
+  assert.deepEqual(py('\\p{Script=Thai}').notes.map((n) => n.code), ['property-expanded']);
+  // In JavaScript the long s and the Kelvin sign match \p{ASCII} when case is ignored.
+  assert.deepEqual(simulate(parse('\\p{ASCII}', 'iu', 'js'), '\u017F\u212A').length, 2);
+  assert.deepEqual(simulate(parse('\\P{ASCII}', 'iu', 'js'), 'sa').length, 1);
+});
+
 test('analyse: how long a match can be', () => {
   const l = (p: string, f: Flavour = 'js') => { const r = len(tree(p, f)); return [r.min, r.max]; };
   assert.deepEqual(l('abc'), [3, 3]);
@@ -328,7 +432,7 @@ test('simulate: repeats, groups and lookarounds', () => {
 test('simulate: options and errors', () => {
   assert.equal(simulate(parse('a', '', 'python'), 'aaa', { firstOnly: true }).length, 1);
   assert.throws(() => simulate(parse('(a+)+b', '', 'python'), 'a'.repeat(40), { limit: 1000 }), StepLimit);
-  assert.throws(() => simulate(parse('a(?R)?b', 'u', 'pcre2'), 'ab'), NotSimulated);
+  assert.throws(() => simulate(parse('a(*SKIP)b', 'u', 'pcre2'), 'ab'), NotSimulated);
 });
 
 // --- src/witness.ts ---

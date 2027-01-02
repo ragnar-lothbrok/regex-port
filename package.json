@@ -1,7 +1,7 @@
 {
   "name": "regex-port",
   "version": "0.1.0",
-  "description": "Convert a regex between JavaScript, Python re and PCRE2, or to Java and Python's regex module, and see where the behaviour differs.",
+  "description": "Regex converter for JavaScript, Python and PCRE2 (PHP), with Java and Python's regex module as targets. Shows where the meaning of a pattern changes.",
   "type": "module",
   "license": "MIT",
   "author": "Raghunandan Gupta",
@@ -13,10 +13,17 @@
   "keywords": [
     "regex",
     "regexp",
-    "pcre2",
-    "python",
+    "regular-expression",
+    "regex-converter",
+    "regex-translator",
     "javascript",
-    "converter"
+    "python",
+    "pcre2",
+    "pcre",
+    "php",
+    "java",
+    "redos",
+    "cli"
   ],
   "bin": {
     "regex-port": "dist/cli.js"

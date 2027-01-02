@@ -1,10 +1,14 @@
 # regex-port
 
-Convert a regex between JavaScript, Python `re` and PCRE2 (used by PHP, nginx, `grep -P` and others), or to Java or Python's `regex` module, and see where the behaviour differs.
+A regex converter: turn a Python regex into JavaScript, PCRE2 (PHP, nginx, `grep -P`) or Java, or convert between JavaScript, Python and PCRE2 in any direction, and see exactly where the meaning changes. Most patterns look the same in every language but do not match the same text, and nothing reports an error. regex-port does.
 
 It is for developers who move validation rules between a browser front end and a Python or PHP back end, who port code from one language to another, or who keep the same pattern in several places.
 
 **Try it in your browser: https://ragnar-lothbrok.github.io/regex-port/**
+
+![The converter as an open phrasebook: a Python pattern on the left page with numbered stamps, the JavaScript version on the right page, and the notes below](docs/screenshots/desktop-light.png)
+
+There is a [dark version](docs/screenshots/desktop-dark.png) too, and it [works on a phone](docs/screenshots/phone.png).
 
 ## Features
 
@@ -15,6 +19,10 @@ It is for developers who move validation rules between a browser front end and a
 - Shows a small example for each difference and, when a search finds one, an input on which your own pattern differs.
 - Marks the part of your pattern that each note is about.
 - Converts a whole file of patterns in one run, with one row for each and one exit code for the lot.
+- Converts the set operations of JavaScript's `v` flag, such as `[\p{L}--[a-z]]`, for engines that have none.
+- Writes `\p{...}` out for Python's `re`, which has no such thing. `\p{L}` becomes a short form of `\w`.
+- Handles names that several groups share, as JavaScript and PCRE2 allow. Where the target does not, the later ones are renamed and a note says so.
+- Converts PCRE2 patterns built from named parts, with `(?(DEFINE)...)` and `(?&name)`, for engines that cannot call a group. Recursion, `\K` and branch reset go to Python's `regex` module as they are.
 - Converts replacement strings such as `$1` and `\g<name>` along with the pattern.
 - Matches sample text before and after, side by side.
 - Warns about patterns that can take a very long time on some inputs.
@@ -63,10 +71,10 @@ Open https://ragnar-lothbrok.github.io/regex-port/. There is nothing to install.
 1. Choose the language the pattern comes from, and the one it goes to.
 2. Type or paste the pattern. For JavaScript and PCRE2 you can paste `/pattern/flags` into the empty field, and the flags are set for you. Otherwise type the pattern without slashes, and switch the flags on and off with the buttons under it.
 3. Copy the result. It is written as code, for example `re.compile(r"...")`.
-4. Read the notes under it. Each note marks the part of your pattern it is about.
+4. Look at the large stamp: it says whether the meaning stays or changes. Then read the numbered notes. Each number is stamped on the part of your pattern it is about.
 5. Type some sample text to see the matches before and after, side by side. Add a replacement string if you use one.
 
-The buttons with examples fill in the form, which is a quick way to see what the notes look like. To share a conversion, copy the address from the address bar: it holds everything you typed, after the `#`.
+The tabs at the top fill in an example, which is a quick way to see what the notes look like. The page follows the light or dark setting of your system; the button at the top right switches it until you reload, and the choice is not stored. To share a conversion, copy the address from the address bar: it holds everything you typed, after the `#`.
 
 ### On the command line
 
@@ -340,6 +348,10 @@ If you add the repository as a dependency (`npm install github:ragnar-lothbrok/r
 | `\A` `\Z` `\z` | `\Z` is the very end in Python, but allows a final `\n` in PCRE2. In JavaScript without `u`, all three are plain letters | Translated by meaning |
 | `^` and `$` with `m` | JavaScript also breaks lines at `\r`, U+2028 and U+2029. PCRE2's `^` skips a newline that ends the text | Lookarounds |
 | `.` | JavaScript also stops at `\r`, U+2028 and U+2029 | Character class |
+| Calls to a group | `(?1)`, `(?&name)` and `(?(DEFINE)...)` exist in PCRE2 and the `regex` module | The text of the group is repeated where it is called, as long as the group does not call itself |
+| `\p{...}` | Python's `re` has none | The characters are written out, with a note when the list is long. `pyregex` keeps the property |
+| Group names | JavaScript and PCRE2 (`J`) let several groups share a name | Kept where the target allows it, renamed with a note elsewhere |
+| `v` flag classes | `[A--B]`, `[A&&B]`, nested classes and `\q{...}` exist only in JavaScript | Worked out to a plain class, or written as `(?!B)A` and `(?=A)B`. With `i`, a note where Chrome and Node leave out the other case |
 | Dotall | `s`, `[^]`, `\N`, `(?s:.)` | Flag or character class |
 | `\d` `\w` `\b` | ASCII in JavaScript, Unicode in Python, depends on the flags in PCRE2. PCRE2's `\w` also includes combining marks | `re.ASCII`, `(*UTF)`, `\p{...}` or explicit classes |
 | `\s` | Each engine has its own list (U+FEFF, U+0085, U+001C to U+001F, U+180E) | Written out |
@@ -430,7 +442,7 @@ It looks like `re`, but some things mean something else:
 | `a{e}` | Allows one typing error | Escapes the braces when the source means plain text |
 | Lookbehind | Any length, matched from right to left as in JavaScript | Kept as it is |
 
-Three things cannot be made the same and get a "behaves differently" note: a group inside a loop that is used by a backreference, when the loop can split the text in more than one way, as in `(\w+)*\1`; loops over an empty match, coming from JavaScript or PCRE2; and a sticky pattern after an empty match.
+Four things cannot be made the same and get a "behaves differently" note: a group inside a loop that is used by a backreference, when the loop can split the text in more than one way, as in `(\w+)*\1`; loops over an empty match, coming from JavaScript or PCRE2; an optional conditional, as in `(?(1)a|b)?`; and a sticky pattern after an empty match.
 
 The output is checked on versions 2.5.148 and 2026.9.29 of the module. Like Java, it is a target only: matches are not simulated, and `--from pyregex` is refused. `regex` and `python-regex` are accepted as other names for `pyregex`.
 
@@ -445,9 +457,9 @@ The output is checked on versions 2.5.148 and 2026.9.29 of the module. Like Java
 
 Not supported, and refused with a reason:
 
-- PCRE2 recursion, subroutine calls, control verbs such as `(*SKIP)`, callouts, branch reset `(?|...)`, duplicate group names, `\K`, `\X`, `\C`, references to a group that has not finished, and the `(?a)` and `(?r)` options
-- JavaScript `v` flag set operations and nested classes
-- `\p{...}` towards Python's `re`, unless the property is a short list. `--to pyregex` keeps them
+- PCRE2 recursion, branch reset `(?|...)`, `\K`, `(*SKIP)` and `(*PRUNE)` towards anything but Python's `regex` module, and `\X` towards JavaScript and Python's `re`. In the `regex` module, `\K` inside an atomic group and a verb inside a group are refused too, because the two engines do not agree there
+- PCRE2 callouts, `(*ACCEPT)`, `(*COMMIT)`, `(*THEN)`, `\C`, references to a group that has not finished, negated Unicode classes such as `[[:^alnum:]]`, and the `(?r)` and `(?aD)`-style options
+- `\p{Lu}`, `\p{Ll}` and other properties that are about case, together with the `i` flag
 - `\N{NAME}` and the `L` flag in Python
 - Lookbehinds with backreferences, or with groups of varying length, to or from JavaScript
 - Java and Python's `regex` module as a source
@@ -458,7 +470,9 @@ Good to know:
 - Results are for Python 3.11+, PCRE2 10.43+, Java 11+ and `regex` 2.5+. Syntax follows the newest versions, so a few things are accepted that older ones reject (`\z` needs Python 3.14, group names over 32 characters need PCRE2 10.44). `\B` in an empty string follows Python 3.14.
 - Engines ship different Unicode versions, so newly added characters can differ.
 - With `i`, JavaScript treats U+0345 (a combining Greek mark) as a letter. This one is not reported.
-- PCRE2 has an optimisation called auto-possessification that is meant to be invisible but changes some results. In 10.49, `/.*\R/` does not match `"1\r"`, and `/ *(?>(?:xy)?) /` does not match two spaces. For PCRE2 patterns the tool follows the documented meaning, and it adds `(*NO_AUTO_POSSESS)` where its own output could be affected.
+- PCRE2 has an optimisation called auto-possessification that is meant to be invisible but changes some results. In 10.49, `/.*\R/` does not match `"1\r"`, `/ *(?>(?:xy)?) /` does not match two spaces, and a pattern that calls itself with `(?R)` can miss matches because its last item is taken as the end. For PCRE2 patterns the tool follows the documented meaning, and it adds `(*NO_AUTO_POSSESS)` where its own output could be affected.
+- With `i` and `v` together, V8 does not match the other case of `\q{k}` and `\p{ASCII}`, which the specification asks for. The tool follows the specification and says so in a note.
+- PCRE2 (10.49) ends a `\X` after a pair of flag letters even when a combining mark follows. Java and the `regex` module keep the mark with the flag, as Unicode says.
 - V8 reports empty matches between the two halves of an emoji even with the `u` flag, which the specification does not allow. The tests ignore those.
 - Patterns are checked for validity by this tool's own parser for Python and PCRE2, and by the running engine for JavaScript. Limits that depend on how an engine was built, such as the size of a compiled pattern, are not checked.
 
@@ -476,7 +490,7 @@ The figures here are draw.io files in [docs/diagrams/](docs/diagrams/). To chang
 
 [Edit in draw.io](docs/diagrams/architecture.drawio)
 
-- **Web page** (`web/index.html`, `web/app.ts`, `web/style.css`): the form, the notes and the match tables. It does no heavy work itself.
+- **Web page** (`web/index.html`, `web/app.ts`, `web/marks.ts`, `web/style.css`): the form, the stamps, the notes and the match tables. It does no heavy work itself.
 - **Web workers** (`web/worker.ts`): one script, started four times: one converts, two match the sample text (source side and target side) and one runs the backtracking check. Each has a time limit, and the page stops and restarts a worker that runs too long or whose answer is no longer wanted.
 - **Address bar**: the page keeps what you typed in the part of the URL after `#`, so a link reopens the same conversion. That part of a URL is not sent to the web server.
 - **Command line tool** (`src/cli.ts`): reads the options, one pattern or a batch file, calls the library and prints text or JSON.
@@ -520,7 +534,7 @@ There is no database. Everything is held in memory for the length of one convers
 
 [Edit in draw.io](docs/diagrams/data-model.drawio)
 
-- **Node** has one of fifteen kinds: `empty`, `never`, `char`, `set`, `dot`, `assert`, `wordb`, `group`, `atomic`, `look`, `quant`, `backref`, `cond`, `seq` and `alt`. A node says what it matches, so `$` in Python and `$` in JavaScript become `assert` nodes of different kinds (`eosnl` and `eos`).
+- **Node** has one of nineteen kinds: `empty`, `never`, `char`, `set`, `dot`, `assert`, `wordb`, `group`, `atomic`, `look`, `quant`, `backref`, `cond`, `seq`, `alt`, and four that only PCRE2 has: `call`, `keep`, `grapheme` and `verb`. A node says what it matches, so `$` in Python and `$` in JavaScript become `assert` nodes of different kinds (`eosnl` and `eos`).
 - **Note** is the unit of explanation. `code` is a stable name such as `dollar-newline`; `spans` point back into the source pattern.
 - **Match** is a list: entry 0 is the whole match and entry `n` is group `n`.
 
@@ -567,11 +581,13 @@ The tool writes no other files and reads no configuration file.
 | `src/charset.ts`, `src/props.ts` | Character lists, case folding and Unicode properties |
 | `src/replacement.ts` | Replacement strings |
 | `src/index.ts`, `src/backtracking.ts`, `src/cli.ts` | The library, the backtracking check and the command line tool |
-| `web/` | The web page |
+| `web/` | The web page, its preview picture, `sitemap.xml` and `robots.txt` |
+| `docs/theme.css`, `docs/theme.js` | The look of the converter and the documentation: colours for light and dark, type, spacing, stamps, and the light and dark switch |
 | `docs/` | The documentation pages, and the figures as draw.io files and SVG in `docs/diagrams/` |
 | `test/` | The corpus, the random pattern generator, and the programs that run Python, `regex`, PCRE2 and Java (`test/engines/`) |
 | `scripts/build.mjs` | Builds `dist/` (library and command line tool) and `site/` (web page and docs) |
 | `scripts/diagrams.mjs` | Draws the SVG files from the draw.io files |
+| `scripts/preview.html` | The source of `web/preview.png`, the picture shown when a link is shared |
 
 ## Development
 
@@ -592,12 +608,13 @@ python3 -m http.server 4731 --bind 127.0.0.1 --directory site
 
 `npm test` runs patterns on Node, on `python3` and on the PCRE2 library, before and after conversion, and compares every match position and every group. When a JDK is installed, the Java output is run on `java.util.regex` in the same way, and when the `regex` module is installed, so is the output for it.
 
-- A corpus of 643 pattern and flag combinations in [test/corpus.ts](test/corpus.ts), each converted to the other two flavours, to Java and to `regex`, and run on about 12 inputs.
+- A corpus of 738 pattern and flag combinations in [test/corpus.ts](test/corpus.ts), each converted to the other two flavours, to Java and to `regex`, and run on about 12 inputs.
 - 3,000 random patterns per run from a fixed seed. `npm run fuzz -- 3000 7` runs 3,000 per flavour with another seed.
 - 450 valid and invalid patterns, most of them in [test/syntax.txt](test/syntax.txt), to confirm that the tool rejects what the engines reject and that its output compiles.
 - Character classes and case folding for every assigned code point.
 - Every example shown to a user is run to confirm that it does show a difference.
 - Unit tests for each module, with expected values written by hand, in [test/unit.test.ts](test/unit.test.ts). These need only Node.
+- The web pages: titles, descriptions, share tags, heading order, the light and dark switch and the stamps, in [test/site.test.ts](test/site.test.ts). These need only Node.
 - Fixed cases for batch mode, for the marks under each note and for Java and `regex` output, in [test/features.test.ts](test/features.test.ts). These need only Node.
 
 A test fails if a result differs and the conversion had no "behaves differently" note.

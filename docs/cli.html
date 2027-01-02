@@ -3,12 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Command line: regex-port documentation</title>
-<meta name="description" content="Options, exit codes and JSON output of the regex-port command line tool.">
+<title>Convert regex on the command line: regex-port CLI</title>
+<meta name="description" content="Convert one regex or a whole file of patterns from a terminal or a build script. Options, batch mode, exit codes and JSON output of the regex-port command.">
+<link rel="canonical" href="https://ragnar-lothbrok.github.io/regex-port/docs/cli.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="regex-port">
+<meta property="og:title" content="Convert regex on the command line: regex-port CLI">
+<meta property="og:description" content="Convert one regex or a whole file of patterns from a terminal or a build script. Options, batch mode, exit codes and JSON output of the regex-port command.">
+<meta property="og:url" content="https://ragnar-lothbrok.github.io/regex-port/docs/cli.html">
+<meta property="og:image" content="https://ragnar-lothbrok.github.io/regex-port/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="An open phrasebook: a Python regex on the left page, the same regex for JavaScript on the right, with a numbered stamp where the meaning changes">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Convert regex on the command line: regex-port CLI">
+<meta name="twitter:description" content="Convert one regex or a whole file of patterns from a terminal or a build script. Options, batch mode, exit codes and JSON output of the regex-port command.">
+<meta name="twitter:image" content="https://ragnar-lothbrok.github.io/regex-port/preview.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="docs.css">
+<script src="theme.js" defer></script>
 </head>
 <body>
-<header>
+<header class="cover">
   <a class="name" href="index.html">regex-port</a>
   <nav aria-label="Documentation">
     <a href="index.html">Overview</a>
@@ -16,11 +33,12 @@
     <a href="api.html">Library</a>
     <a href="https://ragnar-lothbrok.github.io/regex-port/">Converter</a>
     <a href="https://github.com/ragnar-lothbrok/regex-port">Source</a>
+    <button type="button" class="theme-switch" hidden>Dark pages</button>
   </nav>
 </header>
 
 <main>
-  <h1>Command line</h1>
+  <h1>Convert regex patterns on the command line</h1>
   <p class="lead">Convert one pattern or a whole file of them, read the notes, and use the exit code in scripts.</p>
 
   <h2>Run it</h2>
@@ -311,7 +329,7 @@ REWRITTEN SAFELY  \s covers a slightly different list of characters in JavaScrip
 <pre><code>node dist/cli.js -f pcre2 -t python 'a\Kb'</code></pre>
 <pre id="cannot-example"><code>Cannot be converted to Python.
 
-CANNOT CONVERT  \K moves the start of the match. Use a lookbehind, or a capture group around the part you want.
+CANNOT CONVERT  \K moves the start of the match, and Python has nothing like it. Put a capture group around the part after it and read that group instead.
   a\Kb
    ^^</code></pre>
   <p>The exit code is 2. With <code>--json</code>, <code>pattern</code> and <code>code</code> are null and the reason is in <code>notes</code>.</p>
@@ -320,7 +338,7 @@ CANNOT CONVERT  \K moves the start of the match. Use a lookbehind, or a capture 
   <p>Unless you pass <code>--no-check</code>, the tool also looks for patterns that can take a very long time on some inputs and prints a line that starts with <code>WARNING</code>, with an example input. This is a warning, not a guarantee: no warning does not mean that the pattern is safe. The check reads JavaScript, so other flavours are converted first, and a pattern that has no JavaScript form is not checked.</p>
 </main>
 
-<footer>
+<footer class="cover">
   <p>regex-port is open source under the MIT licence. <a href="https://github.com/ragnar-lothbrok/regex-port/blob/main/CONTRIBUTING.md">How to contribute</a>.</p>
 </footer>
 </body>

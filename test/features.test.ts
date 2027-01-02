@@ -32,8 +32,8 @@ test('notes say which part of the source pattern they are about', () => {
 });
 
 test('notes made while reading the pattern have a place too', () => {
-  assert.deepEqual(marked('ab(?|c|d)e', 'pcre2', 'js', 'u'), { 'branch-reset': ['(?|c|d)'] });
-  assert.deepEqual(marked('a(?R)?b', 'pcre2', 'python', 'u'), { recursion: ['(?R)?'] });
+  assert.deepEqual(marked('ab(?|(c)|d)e', 'pcre2', 'js', 'u'), { 'branch-reset': ['(?|(c)|d)'] });
+  assert.deepEqual(marked('a(?R)?b', 'pcre2', 'python', 'u'), { recursion: ['(?R)'] });
   assert.deepEqual(marked('é+', 'pcre2', 'js')['split-char'], ['é+']);
 });
 
@@ -240,7 +240,15 @@ const pyregex: [from: Flavour, pattern: string, flags: string, code: string | nu
   // What has no equivalent is refused.
   ['js', '(?<=(a)\\1)b', 'u', null, 'lookbehind-direction'],
   ['js', '\\p{Lu}', 'iu', null, 'cased-property'],
-  ['pcre2', 'a(?R)?b', 'u', null, 'recursion'],
+  ['pcre2', 'a(?R)?b', 'u', 'regex.compile(r"a(?R)?b")'],
+  ['pcre2', '(?|(a)|(b))\\1', 'u', 'regex.compile(r"(?|(a)|(b))\\1")'],
+  ['pcre2', 'a\\Kb', 'u', 'regex.compile(r"a\\Kb")'],
+  ['pcre2', '"[^"]*"(*SKIP)(*F)|,', 'u', 'regex.compile(r\'"[^"]*"(*SKIP)(?!)|,\')'],
+  ['pcre2', '(?:a(*SKIP)b)', 'u', 'regex.compile(r"a(*SKIP)b")'],
+  ['pcre2', '(a(*SKIP)b)', 'u', null, 'verb'],
+  ['pcre2', 'a*?(*PRUNE)', 'u', 'regex.compile(r"a*?(*PRUNE)")', 'verb-empty'],
+  ['pcre2', '\\Xa', 'u', 'regex.compile(r"\\Xa")', 'grapheme-start'],
+  ['pcre2', '(?>a\\K)?b', 'u', null, 'reset-start'],
 ];
 
 for (const [from, pattern, flags, code, ...codes] of pyregex)
@@ -253,10 +261,12 @@ for (const [from, pattern, flags, code, ...codes] of pyregex)
     for (const n of r.notes) if (n.kind === 'differs') assert.ok(n.example, `${n.code} has no example`);
   });
 
-test('pyregex: a property that re cannot express points to this target', () => {
-  const r = convert('\\p{L}', { from: 'js', to: 'python', flags: 'u' });
-  assert.equal(r.pattern, null);
-  assert.match(r.notes[0]!.message, /convert to pyregex instead/);
+test('pyregex: a property that makes a long list for re points to this target', () => {
+  const r = convert('\\p{Lu}', { from: 'js', to: 'python', flags: 'u' });
+  assert.deepEqual(r.notes.map((n) => n.code), ['property-long']);
+  assert.match(r.notes[0]!.message, /convert to pyregex for a short pattern/);
+  assert.match(convert('\\p{L}', { from: 'js', to: 'python', flags: 'u' }).pattern!, /^\[\^\\W\\d_\u00B2\u00B3/);
+  assert.match(convert('[^\\p{N}]', { from: 'js', to: 'python', flags: 'u' }).pattern!, /^\[\^\\d\u00B2\u00B3/);
   assert.equal(convert('\\p{L}', { from: 'js', to: 'pyregex', flags: 'u' }).pattern, '\\p{L}');
 });
 

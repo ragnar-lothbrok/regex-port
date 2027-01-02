@@ -33,7 +33,7 @@ def run_python(job):
     signal.setitimer(signal.ITIMER_REAL, 2)
     try:
         return python_matches(job)
-    except TimeoutError as e:
+    except (TimeoutError, MemoryError) as e:
         return {"error": str(e)}
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)

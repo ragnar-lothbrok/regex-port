@@ -28,6 +28,9 @@ export const len = (n: Node, o: LenOptions = {}): Len => {
       if (o.pcre && (b.max === Infinity || n.max === Infinity)) return { min: b.min * n.min, max: Infinity };
       return { min: b.min * n.min, max: b.max === 0 || n.max === 0 ? 0 : b.max * n.max };
     }
+    case 'grapheme':
+      return { min: 1, max: Infinity };
+    case 'call':
     case 'backref': {
       const body = o.groups?.get(n.n);
       if (!body) return { min: 0, max: Infinity };
@@ -53,8 +56,37 @@ const either = (ns: Node[], o: LenOptions): Len => {
 
 export const groupBodies = (root: Node): Map<number, Node> => {
   const out = new Map<number, Node>();
-  walk(root, (n) => { if (n.t === 'group') out.set(n.n, n.body); });
+  walk(root, (n) => { if (n.t === 'group' && !out.has(n.n)) out.set(n.n, n.body); });
   return out;
+};
+
+/** Groups (0 is the whole pattern) that can end up calling themselves before any text is used up. Such a pattern has no end. */
+export const callsItself = (root: Node): boolean => {
+  const groups = groupBodies(root).set(0, root);
+  /** Calls that can be reached without using up text. */
+  const first = (n: Node): number[] => {
+    if (n.t === 'call') return [n.n];
+    if (n.t === 'quant' && n.max === 0) return [];
+    if (n.t !== 'seq') return children(n).flatMap(first);
+    const out: number[] = [];
+    for (const x of n.items) {
+      out.push(...first(x));
+      if (len(x, { groups }).min > 0) break;
+    }
+    return out;
+  };
+  const next = new Map([...groups].map(([g, body]) => [g, first(body)]));
+  return [...groups.keys()].some((g) => {
+    const seen = new Set<number>();
+    const todo = [...next.get(g)!];
+    while (todo.length) {
+      const x = todo.pop()!;
+      if (x === g) return true;
+      if (!seen.has(x)) todo.push(...(next.get(x) ?? []));
+      seen.add(x);
+    }
+    return false;
+  });
 };
 
 /** Why PCRE2 would reject this lookbehind body, or null. Each top-level alternative is judged by itself. */
@@ -107,6 +139,7 @@ export const mayPreferEmpty = (n: Node): boolean => {
     case 'alt':
       return n.items.some((x, i) => nullable(x) && (mayPreferEmpty(x) || i < n.items.length - 1));
     case 'cond':
+    case 'call':
       return true;
     case 'seq':
       return n.items.some(mayPreferEmpty);
@@ -120,7 +153,7 @@ export const mayPreferEmpty = (n: Node): boolean => {
 
 /** Could this match at the same place in more than one way? */
 export const canBacktrack = (n: Node): boolean => {
-  if (n.t === 'alt' || n.t === 'cond') return true;
+  if (n.t === 'alt' || n.t === 'cond' || n.t === 'call') return true;
   if (n.t === 'quant' && n.min !== n.max) return true;
   if (n.t === 'look' || n.t === 'atomic') return false;
   return children(n).some(canBacktrack);
@@ -135,7 +168,7 @@ export const textKind = (n: Node): 'caseless' | 'ascii' | 'any' => {
   };
   const visit = (x: Node): void => {
     if (x.t === 'char') add(letter(x.cp));
-    else if (x.t === 'dot' || x.t === 'backref') add('any');
+    else if (x.t === 'dot' || x.t === 'backref' || x.t === 'call' || x.t === 'grapheme') add('any');
     else if (x.t === 'set') {
       if (x.neg) add('any');
       for (const it of x.items) {

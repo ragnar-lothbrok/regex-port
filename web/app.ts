@@ -2,6 +2,7 @@ import { canRead } from '../src/ast.ts';
 import type { BacktrackingReport } from '../src/backtracking.ts';
 import type { Conversion, Flavour, Match, Note, Target } from '../src/index.ts';
 import { FLAG_HELP } from '../src/parse.ts';
+import { pieces, verdict as overall } from './marks.ts';
 import type { Request } from './worker.ts';
 
 const NAMES: Record<Target, string> = { js: 'JavaScript', python: 'Python re', pcre2: 'PCRE2', java: 'Java', pyregex: 'Python regex module' };
@@ -9,22 +10,24 @@ const NAMES: Record<Target, string> = { js: 'JavaScript', python: 'Python re', p
 const TARGETS = Object.keys(NAMES) as Target[];
 const FLAVOURS = TARGETS.filter(canRead);
 const FLAGS: Record<Flavour, [string, string][]> = {
-  js: [['i', 'ignore case'], ['m', 'multiline'], ['s', 'dot matches all'], ['u', 'unicode'], ['y', 'sticky']],
+  js: [['i', 'ignore case'], ['m', 'multiline'], ['s', 'dot matches all'], ['u', 'unicode'], ['v', 'unicode sets'], ['y', 'sticky']],
   python: [['i', 'IGNORECASE'], ['m', 'MULTILINE'], ['s', 'DOTALL'], ['x', 'VERBOSE'], ['a', 'ASCII']],
   pcre2: [['i', 'caseless'], ['m', 'multiline'], ['s', 'dotall'], ['x', 'extended'], ['u', 'UTF + UCP'], ['D', 'dollar end only'], ['U', 'ungreedy'], ['A', 'anchored']],
 };
 type State = { from: Flavour; to: Target; pattern: string; flags: string; replacement: string; text: string };
 
 const EXAMPLES: { name: string; state: Partial<State> & Pick<State, 'from' | 'to' | 'pattern'> }[] = [
-  { name: '$ and the last newline', state: { from: 'python', to: 'js', pattern: '^\\w+@example\\.com$', text: 'sam@example.com\n' } },
+  { name: '$ and newline', state: { from: 'python', to: 'js', pattern: '^\\w+@example\\.com$', text: 'sam@example.com\n' } },
   { name: 'Dates and \\d', state: { from: 'js', to: 'python', pattern: '(?<y>\\d{4})-(?<m>\\d\\d)', flags: 'u', replacement: '$<m>/$<y>', text: '2026-12 and ٢٠٢٦-١٢' } },
   { name: 'Unset group', state: { from: 'python', to: 'js', pattern: '(")?\\w+\\1', text: '"one" two' } },
   { name: 'Possessive', state: { from: 'pcre2', to: 'js', pattern: '(?>"[^"]*+")\\s*(;)', flags: 'u', text: '"a"; "b" ;' } },
   { name: 'Verbose', state: { from: 'python', to: 'pcre2', pattern: '(\\d+)   # amount\n\\s*\n(kg|lb)  # unit', flags: 'xi', text: '12 KG, 3lb' } },
   { name: 'Lookbehind', state: { from: 'js', to: 'python', pattern: '(?<=\\$|USD )\\d+', flags: 'u', text: '$42 USD 17 €9' } },
+  { name: 'Set operations', state: { from: 'js', to: 'pcre2', pattern: '[\\p{L}--[a-z]]+', flags: 'v', text: 'ABC déjà vu' } },
   { name: 'Slow pattern', state: { from: 'js', to: 'python', pattern: '^(a+)+$', flags: 'u', text: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab' } },
   { name: 'To Java', state: { from: 'python', to: 'java', pattern: '\\b(?P<word>\\w+)\\s+(?P=word)\\b', flags: 'i', text: 'It is is fine' } },
-  { name: 'To Python regex', state: { from: 'js', to: 'pyregex', pattern: '(?<=\\$\\s?)\\p{Lu}{3}', flags: 'u', text: 'pay $ USD or $EUR' } },
+  { name: 'Python regex', state: { from: 'js', to: 'pyregex', pattern: '(?<=\\$\\s?)\\p{Lu}{3}', flags: 'u', text: 'pay $ USD or $EUR' } },
+  { name: 'Named parts', state: { from: 'pcre2', to: 'js', pattern: '(?(DEFINE)(?<byte>25[0-5]|2[0-4]\\d|1?\\d?\\d))^(?&byte)(?:\\.(?&byte)){3}$', flags: '', text: '192.168.0.1' } },
   { name: 'Recursion', state: { from: 'pcre2', to: 'python', pattern: '\\((?:[^()]++|(?R))*\\)', flags: 'u', text: '(a(b)c)' } },
 ];
 
@@ -105,17 +108,44 @@ const load = (): boolean => {
   return true;
 };
 
+/** Draw the pattern again behind the field, with a numbered stamp on every part a note is about. */
+const mark = (notes: Note[]) => {
+  $('marks').replaceChildren(
+    ...pieces(state.pattern, notes).map((p) => {
+      if (!p.kind) return document.createTextNode(p.text);
+      const m = el('mark', { className: p.kind }, p.text);
+      if (p.starts.length) m.prepend(el('b', { textContent: p.starts.length > 3 ? `${p.starts[0]}–${p.starts.at(-1)}` : p.starts.join(' ') }));
+      return m;
+    }),
+    '\u200b', // keeps the height of a last empty line
+  );
+  $('sentence').classList.toggle('long', state.pattern.length > 70);
+  for (const [i, b] of [...$('examples').children].entries()) b.setAttribute('aria-pressed', String(EXAMPLES[i]!.state.pattern === state.pattern && EXAMPLES[i]!.state.from === state.from && EXAMPLES[i]!.state.to === state.to));
+};
+const stamp = (kind: string, text: string) => {
+  const old = $('verdict-stamp');
+  if (old.textContent === text && old.className === `stamp ${kind}`) return;
+  old.replaceWith(el('p', { id: 'verdict-stamp', className: `stamp ${kind}`, textContent: text }));
+};
+
 const fillForm = () => {
   for (const k of ['from', 'to', 'pattern', 'replacement', 'text'] as const) $<HTMLInputElement>(k).value = state[k];
   const swap = $<HTMLButtonElement>('swap');
   swap.disabled = !canRead(state.to);
   swap.title = swap.disabled ? `${NAMES[state.to]} patterns cannot be read yet, so the direction cannot be swapped` : 'Swap source and target';
+  mark([]);
   $('flags').replaceChildren(
     // A flag without a button of its own, from a link or a pasted pattern, gets one while it is on.
     ...[...FLAGS[state.from], ...[...state.flags].filter((f) => !FLAGS[state.from].some(([x]) => x === f)).map((f): [string, string] => [f, FLAG_HELP[state.from][f] ?? 'unknown flag'])].map(([f, name]) => {
-      const box = el('input', { type: 'checkbox', checked: state.flags.includes(f) });
+      const box = el('input', { type: 'checkbox', value: f, checked: state.flags.includes(f) });
       box.onchange = () => {
         state.flags = box.checked ? state.flags + f : state.flags.replaceAll(f, '');
+        const other = state.from === 'js' && box.checked ? ({ u: 'v', v: 'u' } as Record<string, string>)[f] : undefined;
+        if (other && state.flags.includes(other)) {
+          state.flags = state.flags.replaceAll(other, ''); // JavaScript allows only one of the two
+          fillForm();
+          document.querySelector<HTMLInputElement>(`#flags input[value="${f}"]`)?.focus();
+        }
         update();
       };
       return el('label', { title: name }, box, el('span', {}, el('b', { textContent: f }), ` ${name}`));
@@ -158,16 +188,16 @@ const table = (text: string, matches: Match[]): HTMLElement => {
   return el('div', { className: 'table' }, el('table', {}, el('thead', {}, head), el('tbody', {}, ...rows)));
 };
 
-const copyButton = (text: string) => {
-  const b = el('button', { type: 'button', textContent: 'Copy' });
+const copyButton = (text: string, main: boolean) => {
+  const name = main ? 'Copy code' : 'Copy';
+  const b = el('button', { type: 'button', className: main ? 'copy main' : 'copy', textContent: name });
   b.onclick = async () => {
-    await navigator.clipboard.writeText(text);
-    b.textContent = 'Copied';
-    setTimeout(() => (b.textContent = 'Copy'), 1500);
+    b.textContent = await navigator.clipboard.writeText(text).then(() => 'Copied', () => 'Not allowed: select and copy');
+    setTimeout(() => (b.textContent = name), 1500);
   };
   return b;
 };
-const block = (title: string, text: string) => el('div', {}, el('div', { className: 'out-head' }, el('span', { textContent: title }), copyButton(text)), el('pre', { className: 'code', textContent: text === '' ? '(empty)' : text }));
+const block = (title: string, text: string, as = 'code') => el('div', { className: as === 'code' ? '' : 'first' }, el('div', { className: 'out-head' }, el('span', { textContent: title }), copyButton(text, as === 'main')), el('pre', { className: as === 'phrase' ? `phrase${text.length > 70 ? ' long' : ''}` : 'code', textContent: text === '' ? '(empty)' : text }));
 
 // --- Results ---
 
@@ -189,16 +219,16 @@ const where = (pattern: string, spans: [number, number][]): HTMLElement => {
 
 const showNotes = (c: Conversion) => {
   const same = state.from === state.to;
-  const nodes: Node[] = c.notes.map((n: Note) => {
+  const nodes: Node[] = c.notes.map((n: Note, i) => {
     const body = el('div', {}, el('p', { textContent: n.message }));
     if (n.spans?.length) body.append(where(state.pattern, n.spans));
     if (n.example) {
       const e = n.example;
       body.append(el('p', { className: 'ex' }, 'On ', code(e.input), ', ', code(slashed(e.pattern, e.flags, state.from)), ` in ${NAMES[state.from]} and `, code(slashed(e.toPattern, e.toFlags, state.to)), ` in ${NAMES[state.to]} give different results.`));
     }
-    return el('div', { className: `note ${n.kind}` }, el('span', { className: 'badge', textContent: TITLES[n.kind] }), body);
+    return el('li', { className: `note ${n.kind}` }, el('span', { className: 'no', textContent: `${i + 1}` }), el('span', { className: `stamp ${n.kind}`, textContent: TITLES[n.kind] }), body);
   });
-  if (!nodes.length) nodes.push(el('p', { textContent: same ? 'Source and target are the same.' : 'Nothing needs explaining: the pattern means the same in both.' }));
+  if (!nodes.length) nodes.push(el('li', { textContent: state.pattern === '' ? 'Type a pattern on the source page, or open one of the phrases at the top. An empty pattern matches at every position.' : same ? 'Source and target are the same.' : 'Nothing needs explaining: the pattern means the same in both.' }));
   $('notes').replaceChildren(...nodes);
 };
 
@@ -275,23 +305,30 @@ const update = async () => {
   save();
   clearTimeout(checkTimer);
   const error = $('error');
+  mark([]);
+  const slow = window.setTimeout(() => stamp('wait', 'Reading…'), 250);
   const r = await converter.run<Conversion>({ kind: 'convert', pattern: state.pattern, flags: state.flags, from: state.from, to: state.to, ...(state.replacement ? { replacement: state.replacement } : {}) });
+  clearTimeout(slow);
   if (!r) return;
   error.hidden = r.ok;
   if (!r.ok) {
     current = null;
     error.textContent = `${r.error}${r.index ? ` (at position ${r.index})` : ''}`;
+    stamp('cannot', 'Not readable');
     $('output').replaceChildren(el('p', { className: 'soft', textContent: 'Fix the source pattern to see the result.' }));
-    $('notes').replaceChildren();
+    $('notes').replaceChildren(el('li', { textContent: 'The notes appear here once the pattern can be read.' }));
     $('backtracking').textContent = '';
     void showMatches(null);
     return;
   }
   const c = (current = r.value);
+  mark(c.notes);
+  const v = overall(c.notes, c.pattern !== null);
+  stamp(v.kind, v.text);
   const out = el('div', { className: 'out' });
   if (c.pattern === null) out.append(el('p', { className: 'error', textContent: `This pattern cannot be written in ${NAMES[state.to]}. The reasons are below.` }));
   else {
-    out.append(block('Pattern', c.pattern), block('Ready to paste', c.code!));
+    out.append(block('Pattern', c.pattern, 'phrase'), block('Ready to paste', c.code!, 'main'));
     if (c.replacement !== null) out.append(block('Replacement string', c.replacement));
   }
   $('output').replaceChildren(out);
@@ -320,6 +357,7 @@ let typing = 0;
 for (const id of ['pattern', 'replacement', 'text'] as const) {
   $<HTMLInputElement>(id).oninput = (e) => {
     state[id] = (e.target as HTMLInputElement).value;
+    if (id === 'pattern') mark([]); // the old stamps no longer fit
     clearTimeout(typing);
     typing = window.setTimeout(() => {
       if (id === 'text') {
